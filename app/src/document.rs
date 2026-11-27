@@ -1,0 +1,234 @@
+//! An opened schematic: its current content, the derived 3D view, and the
+//! edit history.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use litestudio_assets::ResourcePacks;
+use litestudio_mesh::{RenderPalette, VoxelWorld};
+use litestudio_schematic::{BlockBox, Litematic, Structure};
+
+use crate::jobs::JobHandle;
+
+#[derive(Debug, Clone)]
+pub struct SourceRegion {
+    pub name: String,
+    pub bounds: BlockBox,
+    pub blocks: usize,
+}
+
+/// What the viewport draws for a structure: chunked voxels + baked palette.
+#[derive(Clone)]
+pub struct DocView {
+    pub structure: Arc<Structure>,
+    pub world: Arc<VoxelWorld>,
+    pub palette: Arc<RenderPalette>,
+    /// (palette index, count), most common first.
+    pub block_counts: Arc<Vec<(u32, u64)>>,
+    /// Resource generation the palette was baked with.
+    pub resources: u64,
+}
+
+impl DocView {
+    pub fn build(structure: Arc<Structure>, packs: Option<&ResourcePacks>, resources: u64) -> Result<Self, String> {
+        if structure.palette.len() > usize::from(u16::MAX) {
+            return Err("palette trop grande pour le viewer (plus de 65 535 états)".into());
+        }
+        let world = VoxelWorld::from_structure(&structure);
+        let palette = match packs {
+            Some(p) => RenderPalette::new(&structure.palette, litestudio_assets::bake_palette(p, &structure.palette)),
+            None => RenderPalette::flat(&structure.palette),
+        };
+        let mut counts = vec![0u64; structure.palette.len()];
+        for &s in &structure.states {
+            counts[s as usize] += 1;
+        }
+        let mut block_counts: Vec<(u32, u64)> =
+            counts.into_iter().enumerate().filter(|&(_, c)| c > 0).map(|(i, c)| (i as u32, c)).collect();
+        block_counts.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        Ok(Self {
+            structure,
+            world: Arc::new(world),
+            palette: Arc::new(palette),
+            block_counts: Arc::new(block_counts),
+            resources,
+        })
+    }
+}
+
+/// A temporary view shown instead of the document (e.g. "what is left to build").
+pub struct Preview {
+    pub label: String,
+    pub view: DocView,
+}
+
+struct Snapshot {
+    label: String,
+    structure: Arc<Structure>,
+}
+
+pub struct Document {
+    pub path: PathBuf,
+    pub regions: Vec<SourceRegion>,
+    pub view: DocView,
+    pub preview: Option<Preview>,
+    pub load_time: Duration,
+    /// Increments on every change of content (edit, undo, redo).
+    pub revision: u64,
+    /// Content differs from the file on disk.
+    pub dirty: bool,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+}
+
+/// Keep at most this many undo steps.
+const MAX_HISTORY: usize = 30;
+
+impl Document {
+    pub fn load(path: &Path, packs: Option<&ResourcePacks>, resources: u64, job: &JobHandle) -> Result<Self, String> {
+        let t = Instant::now();
+        let lit = Litematic::read(path).map_err(|e| format!("lecture impossible : {e}"))?;
+        job.set_progress(0.4);
+        let regions = lit
+            .regions
+            .iter()
+            .map(|r| SourceRegion { name: r.name.clone(), bounds: r.bounds(), blocks: r.non_air_count() })
+            .collect();
+        let structure = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
+        drop(lit);
+        job.set_progress(0.6);
+        let view = DocView::build(Arc::new(structure), packs, resources)?;
+        job.set_progress(1.0);
+        Ok(Self {
+            path: path.to_owned(),
+            regions,
+            view,
+            preview: None,
+            load_time: t.elapsed(),
+            revision: 0,
+            dirty: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    pub fn structure(&self) -> &Arc<Structure> {
+        &self.view.structure
+    }
+
+    /// What the viewport shows: the preview if any, else the document.
+    pub fn shown(&self) -> &DocView {
+        self.preview.as_ref().map_or(&self.view, |p| &p.view)
+    }
+
+    pub fn title(&self) -> String {
+        let name = &self.structure().metadata.name;
+        if name.is_empty() {
+            self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            name.clone()
+        }
+    }
+
+    pub fn file_name(&self) -> String {
+        self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    /// Record the current content under `label` and switch to `view`.
+    pub fn commit(&mut self, label: impl Into<String>, view: DocView) {
+        self.undo.push(Snapshot { label: label.into(), structure: self.view.structure.clone() });
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.set_view(view);
+    }
+
+    fn set_view(&mut self, view: DocView) {
+        self.view = view;
+        self.preview = None;
+        self.revision += 1;
+        self.dirty = true;
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.undo.last().map(|s| s.label.as_str())
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.redo.last().map(|s| s.label.as_str())
+    }
+
+    /// History labels, oldest first.
+    pub fn history(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().map(|s| s.label.as_str())
+    }
+
+    /// Structure to restore for undo (the caller rebuilds the view, then calls `finish_undo`).
+    pub fn undo_target(&self) -> Option<Arc<Structure>> {
+        self.undo.last().map(|s| s.structure.clone())
+    }
+
+    pub fn redo_target(&self) -> Option<Arc<Structure>> {
+        self.redo.last().map(|s| s.structure.clone())
+    }
+
+    pub fn finish_undo(&mut self, view: DocView) {
+        if let Some(s) = self.undo.pop() {
+            self.redo.push(Snapshot { label: s.label, structure: self.view.structure.clone() });
+            self.set_view(view);
+        }
+    }
+
+    pub fn finish_redo(&mut self, view: DocView) {
+        if let Some(s) = self.redo.pop() {
+            self.undo.push(Snapshot { label: s.label, structure: self.view.structure.clone() });
+            self.set_view(view);
+        }
+    }
+}
+
+/// Minecraft version for a data version (nearest known release at or below it).
+pub fn minecraft_version(data_version: i32) -> Option<&'static str> {
+    const VERSIONS: &[(i32, &str)] = &[
+        (2230, "1.15.2"),
+        (2586, "1.16.5"),
+        (2730, "1.17.1"),
+        (2860, "1.18"),
+        (2865, "1.18.1"),
+        (2975, "1.18.2"),
+        (3105, "1.19"),
+        (3120, "1.19.2"),
+        (3218, "1.19.3"),
+        (3337, "1.19.4"),
+        (3465, "1.20.1"),
+        (3578, "1.20.2"),
+        (3700, "1.20.4"),
+        (3839, "1.20.6"),
+        (3953, "1.21"),
+        (3955, "1.21.1"),
+        (4082, "1.21.3"),
+        (4189, "1.21.4"),
+        (4325, "1.21.5"),
+        (4435, "1.21.6"),
+        (4438, "1.21.7"),
+        (4440, "1.21.8"),
+        (4554, "1.21.9"),
+        (4556, "1.21.10"),
+        (4671, "1.21.11"),
+    ];
+    VERSIONS.iter().rev().find(|(dv, _)| *dv <= data_version).map(|(_, v)| *v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_versions() {
+        assert_eq!(minecraft_version(3218), Some("1.19.3"));
+        assert_eq!(minecraft_version(3219), Some("1.19.3"));
+        assert_eq!(minecraft_version(100), None);
+    }
+}

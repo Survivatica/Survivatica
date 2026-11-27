@@ -1,0 +1,47 @@
+//! Phosphor icon codepoints (https://phosphoricons.com, MIT), from the bundled
+//! `assets/fonts/Phosphor.ttf`. Only the icons the app uses are listed.
+
+pub const HOUSE: &str = "\u{E2C2}";
+pub const CUBE: &str = "\u{E1DA}";
+pub const CUBE_FOCUS: &str = "\u{ED0A}";
+pub const SCISSORS: &str = "\u{EAE0}";
+pub const FOLDER_OPEN: &str = "\u{E256}";
+pub const CLOCK_COUNTER_CLOCKWISE: &str = "\u{E1A0}";
+pub const INFO: &str = "\u{E2CE}";
+pub const STACK: &str = "\u{E466}";
+pub const CROSSHAIR: &str = "\u{E1D6}";
+pub const AIRPLANE_TILT: &str = "\u{E5D6}";
+pub const GLOBE_HEMISPHERE_WEST: &str = "\u{E28C}";
+pub const EYE: &str = "\u{E220}";
+pub const SLIDERS_HORIZONTAL: &str = "\u{E434}";
+pub const GAUGE: &str = "\u{E628}";
+pub const PACKAGE: &str = "\u{E390}";
+pub const STOP: &str = "\u{E46C}";
+pub const CHECK_CIRCLE: &str = "\u{E184}";
+pub const WARNING: &str = "\u{E4E0}";
+pub const FLOPPY_DISK: &str = "\u{E248}";
+pub const EXPORT: &str = "\u{EAF0}";
+pub const FILES: &str = "\u{E710}";
+pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
+pub const CURSOR_CLICK: &str = "\u{E7C8}";
+pub const X: &str = "\u{E4F6}";
+pub const LIST_BULLETS: &str = "\u{E2F2}";
+pub const LIGHTNING: &str = "\u{E2DE}";
+pub const ARROW_U_UP_LEFT: &str = "\u{E08A}";
+pub const ARROW_U_UP_RIGHT: &str = "\u{E08C}";
+pub const GEAR: &str = "\u{E270}";
+pub const SWAP: &str = "\u{E83C}";
+pub const FLAG_CHECKERED: &str = "\u{EA38}";
+pub const KEYBOARD: &str = "\u{E2D8}";
+pub const DOWNLOAD_SIMPLE: &str = "\u{E20C}";
+pub const IMAGES: &str = "\u{E836}";
+pub const CAMERA: &str = "\u{E10E}";
+pub const FUNNEL: &str = "\u{E266}";
+pub const TRASH: &str = "\u{E4A6}";
+pub const CHECKS: &str = "\u{E53A}";
+pub const SELECTION_ALL: &str = "\u{E746}";
+pub const ARROW_RIGHT: &str = "\u{E06C}";
+pub const ARROWS_CLOCKWISE: &str = "\u{E094}";
+pub const TARGET: &str = "\u{E47C}";
+pub const PALETTE: &str = "\u{E6C8}";
+pub const CHART_LINE_UP: &str = "\u{E156}";

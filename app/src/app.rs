@@ -1,0 +1,887 @@
+//! Application shell: everything is organised around the 3D view. A navigation
+//! rail picks the active tool, whose panel sits on the right of the viewport;
+//! a toolbar holds file and history actions, a status bar shows what is under
+//! the cursor and which view filters are active.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::{self, Align, Layout, RichText, Vec2};
+use eframe::egui_wgpu::RenderState;
+use litestudio_render::NavMode;
+use litestudio_schematic::{BlockBox, Structure};
+
+use crate::document::{DocView, Document, Preview};
+use crate::jobs::Job;
+use crate::notifications::{Level, Notifications};
+use crate::pages::{
+    Action, InspectTool, Page, PageContext, ProgressTool, ReplaceTool, SettingsWindow, SplitTool, ViewFilters, home,
+};
+use crate::resources::{self, IconKey, Resources};
+use crate::settings::Settings;
+use crate::theme::{self, color};
+use crate::viewport::{self, ViewPreset, Viewport3d};
+use crate::{dialogs, icons};
+
+/// Why a view is being (re)built in the background.
+enum ViewJob {
+    Commit(String),
+    Undo,
+    Redo,
+    Preview(String),
+    Rebake,
+}
+
+/// A question that blocks until the user answers.
+enum Confirm {
+    /// Unsaved changes, then open this file.
+    Open(PathBuf),
+    /// Unsaved changes, then quit.
+    Quit,
+}
+
+pub struct LitestudioApp {
+    gpu: RenderState,
+    settings: Settings,
+    page: Page,
+    doc: Option<Document>,
+    loading: Option<Job<Document>>,
+    open_dialog: Option<Job<Option<PathBuf>>>,
+    export_dialog: Option<Job<Option<PathBuf>>>,
+    export_write: Option<Job<PathBuf>>,
+    view_job: Option<(ViewJob, Job<DocView>)>,
+    viewport: Viewport3d,
+    filters: ViewFilters,
+    layer_value: i32,
+    resources: Resources,
+    inspect: InspectTool,
+    replace: ReplaceTool,
+    split: SplitTool,
+    progress: ProgressTool,
+    settings_window: SettingsWindow,
+    confirm: Option<Confirm>,
+    show_help: bool,
+    allow_close: bool,
+    notifications: Notifications,
+}
+
+impl LitestudioApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        theme::install(&cc.egui_ctx);
+        let gpu = cc.wgpu_render_state.clone().ok_or("le rendu wgpu n'est pas disponible")?;
+        viewport::install_renderer(&gpu);
+        let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, Settings::KEY)).unwrap_or_default();
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
+        let sources = if settings.flat_colours { Vec::new() } else { settings.resource_sources.clone() };
+        let mut app = Self {
+            gpu,
+            resources: Resources::new(&cc.egui_ctx, sources),
+            split: SplitTool::new(&settings),
+            settings,
+            page: Page::Home,
+            doc: None,
+            loading: None,
+            open_dialog: None,
+            export_dialog: None,
+            export_write: None,
+            view_job: None,
+            viewport: Viewport3d::default(),
+            filters: ViewFilters::default(),
+            layer_value: 0,
+            inspect: InspectTool::default(),
+            replace: ReplaceTool::default(),
+            progress: ProgressTool::default(),
+            settings_window: SettingsWindow::default(),
+            confirm: None,
+            show_help: false,
+            allow_close: false,
+            notifications: Notifications::default(),
+        };
+        app.apply_view_settings();
+        // `litestudio file.litematic` opens the file directly.
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| is_litematic(p) && p.is_file()) {
+            app.open(&cc.egui_ctx, path);
+        }
+        Ok(app)
+    }
+
+    /// Resources to bake with, and the generation tag the view will carry.
+    fn bake_source(&self) -> (Option<Arc<litestudio_assets::ResourcePacks>>, u64) {
+        if self.settings.flat_colours {
+            (None, u64::MAX)
+        } else {
+            (self.resources.packs.clone(), self.resources.generation)
+        }
+    }
+
+    fn apply_view_settings(&mut self) {
+        let v = &mut self.viewport;
+        v.settings.ambient_occlusion = self.settings.ambient_occlusion;
+        v.controller.camera.fov_y = self.settings.fov_degrees.to_radians();
+        v.controller.sensitivity = 0.005 * self.settings.mouse_sensitivity;
+    }
+
+    // ---------------------------------------------------------------- files
+
+    fn request_open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.doc.as_ref().is_some_and(|d| d.dirty) {
+            self.confirm = Some(Confirm::Open(path));
+        } else {
+            self.open(ctx, path);
+        }
+    }
+
+    fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if let Some(job) = &self.loading {
+            job.cancel();
+        }
+        let (packs, generation) = self.bake_source();
+        self.loading = Some(Job::spawn(format!("Chargement de {}", file_name(&path)), ctx, move |job| {
+            Document::load(&path, packs.as_deref(), generation, job)
+        }));
+    }
+
+    fn start_view_job(&mut self, ctx: &egui::Context, kind: ViewJob, structure: Arc<Structure>) {
+        let (packs, generation) = self.bake_source();
+        let label = match &kind {
+            ViewJob::Commit(l) | ViewJob::Preview(l) => l.clone(),
+            ViewJob::Undo => "Annulation".into(),
+            ViewJob::Redo => "Rétablissement".into(),
+            ViewJob::Rebake => "Application des textures".into(),
+        };
+        let job = Job::spawn(label, ctx, move |_| DocView::build(structure, packs.as_deref(), generation));
+        self.view_job = Some((kind, job));
+    }
+
+    fn export(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let Some(doc) = &self.doc else { return };
+        let structure = doc.structure().clone();
+        let names: Vec<String> = doc.regions.iter().map(|r| r.name.clone()).collect();
+        self.export_write = Some(Job::spawn("Export", ctx, move |_| {
+            let path = if path.extension().is_none() { path.with_extension("litematic") } else { path };
+            let regions = structure.source_output_regions(&names);
+            let mut meta = structure.metadata.clone();
+            meta.time_modified = now_millis();
+            let lit = structure.to_litematic(&regions, meta).map_err(|e| e.to_string())?;
+            lit.write(&path).map_err(|e| e.to_string())?;
+            Ok(path)
+        }));
+    }
+
+    // ---------------------------------------------------------------- polling
+
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.open_dialog.as_mut().and_then(Job::poll) {
+            self.open_dialog = None;
+            if let Ok(Some(path)) = result {
+                self.request_open(ctx, path);
+            }
+        }
+        if let Some(result) = self.loading.as_mut().and_then(Job::poll) {
+            self.loading = None;
+            match result {
+                Ok(doc) => self.on_loaded(ctx, doc),
+                Err(e) => self.notifications.push(Level::Error, e),
+            }
+        }
+        if let Some(result) = self.view_job.as_mut().and_then(|(_, j)| j.poll()) {
+            let (kind, _) = self.view_job.take().expect("polled above");
+            match (result, self.doc.as_mut()) {
+                (Ok(view), Some(doc)) => {
+                    match kind {
+                        ViewJob::Commit(label) => {
+                            doc.commit(label.clone(), view);
+                            self.notifications.push(Level::Success, label);
+                        }
+                        ViewJob::Undo => doc.finish_undo(view),
+                        ViewJob::Redo => doc.finish_redo(view),
+                        ViewJob::Preview(label) => doc.preview = Some(Preview { label, view }),
+                        ViewJob::Rebake => {
+                            doc.view = view;
+                            doc.preview = None;
+                        }
+                    }
+                    self.viewport.attach(ctx, &self.gpu, doc.shown(), false);
+                }
+                (Err(e), _) => self.notifications.push(Level::Error, e),
+                _ => {}
+            }
+        }
+        if let Some(result) = self.export_dialog.as_mut().and_then(Job::poll) {
+            self.export_dialog = None;
+            if let Ok(Some(path)) = result {
+                self.export(ctx, path);
+            }
+        }
+        if let Some(result) = self.export_write.as_mut().and_then(Job::poll) {
+            self.export_write = None;
+            match result {
+                Ok(path) => {
+                    if let Some(doc) = &mut self.doc {
+                        doc.dirty = false;
+                        doc.path = path.clone();
+                    }
+                    self.settings.push_recent(path.clone());
+                    self.notifications.push(Level::Success, format!("Enregistré : {}", path.display()));
+                    if matches!(self.confirm, Some(Confirm::Quit)) {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+                Err(e) => self.notifications.push(Level::Error, e),
+            }
+        }
+        for event in self.resources.poll(ctx, !self.settings.flat_colours) {
+            match event {
+                resources::Event::Loaded => {
+                    self.settings.resource_sources = self.resources.sources.clone();
+                    self.notifications.push(Level::Success, format!("Textures : {}", self.resources.describe()));
+                }
+                resources::Event::Downloaded(jar) => {
+                    self.notifications.push(Level::Success, format!("Minecraft téléchargé : {}", jar.display()));
+                }
+                resources::Event::Failed(e) => self.notifications.push(Level::Error, e),
+            }
+        }
+        // Re-bake the document when textures appeared, changed or were turned off.
+        let (_, wanted) = self.bake_source();
+        if let Some(doc) = &self.doc
+            && self.view_job.is_none()
+            && self.loading.is_none()
+            && doc.view.resources != wanted
+        {
+            let structure = doc.structure().clone();
+            self.start_view_job(ctx, ViewJob::Rebake, structure);
+        }
+    }
+
+    fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
+        self.settings.push_recent(doc.path.clone());
+        self.filters = ViewFilters::default();
+        self.viewport.attach(ctx, &self.gpu, doc.shown(), true);
+        self.split.reset();
+        self.replace = ReplaceTool::default();
+        self.progress = ProgressTool::default();
+        self.inspect = InspectTool::default();
+        self.notifications.push(
+            Level::Success,
+            format!(
+                "{} : {} blocs chargés en {:.0?}",
+                doc.file_name(),
+                theme::format_count(doc.structure().block_count() as u64),
+                doc.load_time
+            ),
+        );
+        if let Some(b) = doc.view.world.bounds() {
+            self.layer_value = b.max.y - 1;
+        }
+        self.doc = Some(doc);
+        if self.page == Page::Home {
+            self.page = Page::Inspect;
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::OpenDialog => {
+                    if self.open_dialog.is_none() {
+                        self.open_dialog = Some(dialogs::open_schematic(ctx));
+                    }
+                }
+                Action::Open(path) => self.request_open(ctx, path),
+                Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
+                Action::Navigate(page) => self.page = page,
+                Action::Notify(level, text) => self.notifications.push(level, text),
+                Action::Edit { label, structure } => self.start_view_job(ctx, ViewJob::Commit(label), structure),
+                Action::Undo => {
+                    if self.view_job.is_none()
+                        && let Some(s) = self.doc.as_ref().and_then(Document::undo_target)
+                    {
+                        self.start_view_job(ctx, ViewJob::Undo, s);
+                    }
+                }
+                Action::Redo => {
+                    if self.view_job.is_none()
+                        && let Some(s) = self.doc.as_ref().and_then(Document::redo_target)
+                    {
+                        self.start_view_job(ctx, ViewJob::Redo, s);
+                    }
+                }
+                Action::Preview(Some((label, structure))) => {
+                    self.start_view_job(ctx, ViewJob::Preview(label), structure);
+                }
+                Action::Preview(None) => {
+                    if let Some(doc) = &mut self.doc
+                        && doc.preview.take().is_some()
+                    {
+                        self.viewport.attach(ctx, &self.gpu, doc.shown(), false);
+                    }
+                }
+                Action::ExportDialog => {
+                    if let Some(doc) = &self.doc
+                        && self.export_dialog.is_none()
+                    {
+                        let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let name =
+                            if doc.dirty { format!("{stem}_modifié.litematic") } else { format!("{stem}.litematic") };
+                        self.export_dialog = Some(dialogs::save_schematic(ctx, name));
+                    }
+                }
+                Action::OpenSettings => self.settings_window.open = true,
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if let Some(path) = dropped.into_iter().find(|p| is_litematic(p)) {
+            self.request_open(ctx, path);
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+        let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
+        ctx.input_mut(|i| {
+            if i.consume_shortcut(&cmd(Key::O)) {
+                actions.push(Action::OpenDialog);
+            }
+            if i.consume_shortcut(&cmd(Key::S)) {
+                actions.push(Action::ExportDialog);
+            }
+            if i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y)) {
+                actions.push(Action::Redo);
+            }
+            if i.consume_shortcut(&cmd(Key::Z)) {
+                actions.push(Action::Undo);
+            }
+            if i.consume_shortcut(&cmd(Key::Comma)) {
+                actions.push(Action::OpenSettings);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F1) {
+                self.show_help = !self.show_help;
+            }
+        });
+        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || self.page == Page::Home {
+            return;
+        }
+        let (frame, up, down, presets) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::F) && !i.modifiers.command,
+                i.key_pressed(Key::PageUp),
+                i.key_pressed(Key::PageDown),
+                [Key::Num1, Key::Num2, Key::Num3, Key::Num4].map(|k| i.key_pressed(k)),
+            )
+        });
+        if frame {
+            self.viewport.frame_all();
+        }
+        for (pressed, preset) in
+            presets.into_iter().zip([ViewPreset::Iso, ViewPreset::Top, ViewPreset::Front, ViewPreset::Side])
+        {
+            if pressed {
+                self.viewport.preset(preset);
+            }
+        }
+        if (up || down)
+            && let Some(b) = self.doc.as_ref().and_then(|d| d.shown().world.bounds())
+        {
+            if self.filters.layer.is_none() {
+                self.layer_value = b.max.y - 1;
+            }
+            self.layer_value = (self.layer_value + i32::from(up) - i32::from(down)).clamp(b.min.y, b.max.y - 1);
+            self.filters.layer = Some(self.layer_value);
+        }
+    }
+
+    // ---------------------------------------------------------------- layout
+
+    fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            ui.label(theme::icon(icons::CUBE_FOCUS, 26.0).color(color::ACCENT)).on_hover_text("Litestudio");
+            ui.add_space(14.0);
+            let has_doc = self.doc.is_some();
+            for (page, glyph) in [
+                (Page::Home, icons::HOUSE),
+                (Page::Inspect, icons::CUBE),
+                (Page::Replace, icons::SWAP),
+                (Page::Split, icons::SCISSORS),
+                (Page::Progress, icons::FLAG_CHECKERED),
+            ] {
+                let enabled = page == Page::Home || has_doc;
+                let selected = self.page == page && enabled;
+                let r = ui
+                    .add_enabled_ui(enabled, |ui| nav_button(ui, glyph, selected))
+                    .inner
+                    .on_hover_text(page.title())
+                    .on_disabled_hover_text(format!("{} : ouvre d'abord une schematic", page.title()));
+                if r.clicked() {
+                    actions.push(Action::Navigate(page));
+                }
+                ui.add_space(4.0);
+            }
+        });
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            ui.add_space(10.0);
+            if nav_button(ui, icons::KEYBOARD, self.show_help).on_hover_text("Raccourcis clavier (F1)").clicked() {
+                self.show_help = !self.show_help;
+            }
+            ui.add_space(4.0);
+            if nav_button(ui, icons::GEAR, self.settings_window.open).on_hover_text("Paramètres (Ctrl+,)").clicked() {
+                actions.push(Action::OpenSettings);
+            }
+        });
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(4.0);
+            match &self.doc {
+                Some(doc) => {
+                    ui.label(RichText::new(doc.title()).strong().size(15.0));
+                    if doc.dirty {
+                        ui.label(RichText::new("●").color(color::WARNING)).on_hover_text("Modifications non exportées");
+                    }
+                    ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
+                    if let Some(p) = &doc.preview {
+                        theme::chip(ui, icons::EYE, &format!("Aperçu : {}", p.label), false);
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Litestudio").strong().size(15.0));
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(format!("{}  Ouvrir", icons::FOLDER_OPEN))
+                    .on_hover_text("Ouvrir un .litematic (Ctrl+O)")
+                    .clicked()
+                {
+                    actions.push(Action::OpenDialog);
+                }
+                let doc = self.doc.as_ref();
+                ui.add_enabled_ui(doc.is_some() && self.export_write.is_none(), |ui| {
+                    if ui
+                        .button(format!("{}  Exporter", icons::FLOPPY_DISK))
+                        .on_hover_text("Enregistrer la schematic (avec les modifications) dans un .litematic (Ctrl+S)")
+                        .clicked()
+                    {
+                        actions.push(Action::ExportDialog);
+                    }
+                });
+                ui.separator();
+                let busy = self.view_job.is_some();
+                let redo = doc.and_then(Document::redo_label);
+                ui.add_enabled_ui(redo.is_some() && !busy, |ui| {
+                    let tip = redo.map_or("Rien à rétablir".to_owned(), |l| format!("Rétablir : {l} (Ctrl+Maj+Z)"));
+                    if theme::tool_button(ui, icons::ARROW_U_UP_RIGHT, false, &tip).clicked() {
+                        actions.push(Action::Redo);
+                    }
+                });
+                let undo = doc.and_then(Document::undo_label);
+                ui.add_enabled_ui(undo.is_some() && !busy, |ui| {
+                    let tip = undo.map_or("Rien à annuler".to_owned(), |l| format!("Annuler : {l} (Ctrl+Z)"));
+                    if theme::tool_button(ui, icons::ARROW_U_UP_LEFT, false, &tip).clicked() {
+                        actions.push(Action::Undo);
+                    }
+                });
+                ui.add_space(8.0);
+                // Background work, most important first.
+                let task = self
+                    .loading
+                    .as_ref()
+                    .map(|j| (j.label.clone(), j.progress()))
+                    .or_else(|| self.view_job.as_ref().map(|(_, j)| (j.label.clone(), -1.0)))
+                    .or_else(|| self.split.progress().map(|p| ("Découpage".to_owned(), p)))
+                    .or_else(|| self.resources.busy_label().map(|(l, p)| (l.to_owned(), p)))
+                    .or_else(|| self.viewport.streaming_progress().map(|p| ("Construction des meshes".to_owned(), p)));
+                if let Some((label, p)) = task {
+                    if p >= 0.0 {
+                        ui.add(egui::ProgressBar::new(p).desired_width(120.0).show_percentage());
+                    } else {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(label).color(color::TEXT_DIM));
+                }
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            match (&self.doc, self.viewport.hover) {
+                (Some(doc), Some(h)) if self.page != Page::Home => {
+                    let view = doc.shown();
+                    let state = view.structure.palette[h.state as usize].clone();
+                    let color = view.palette.baked.get(h.state).color;
+                    let icon = self.resources.icons.get(&IconKey::Block(state.clone()));
+                    theme::block_icon(ui, icon.as_ref(), color, 18.0);
+                    ui.label(RichText::new(state.name()).monospace().size(12.5));
+                    ui.label(
+                        RichText::new(format!("{}  {}  {}", h.pos.x, h.pos.y, h.pos.z))
+                            .color(color::TEXT_DIM)
+                            .size(12.5),
+                    );
+                }
+                (Some(_), _) => {
+                    ui.label(RichText::new("Survole un bloc pour l'identifier").color(color::TEXT_FAINT).size(12.5));
+                }
+                _ => {}
+            }
+            ui.separator();
+            // Active filters, removable.
+            if let Some(y) = self.filters.layer
+                && theme::chip(ui, icons::STACK, &format!("Couches ≤ Y {y}"), true)
+            {
+                self.filters.layer = None;
+            }
+            if let Some((label, _)) = self.filters.regions.clone()
+                && theme::chip(ui, icons::SELECTION_ALL, &label, true)
+            {
+                self.filters.regions = None;
+            }
+            if let Some((label, _)) = self.filters.blocks.clone()
+                && theme::chip(ui, icons::FUNNEL, &label, true)
+            {
+                self.filters.blocks = None;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.doc.is_some() {
+                    ui.label(
+                        RichText::new(format!("{:.0} i/s", self.viewport.fps())).color(color::TEXT_FAINT).size(12.0),
+                    );
+                }
+                let (glyph, c) = match self.resources.status {
+                    resources::Status::Ready if !self.settings.flat_colours => (icons::IMAGES, color::ACCENT),
+                    resources::Status::Failed(_) => (icons::WARNING, color::ERROR),
+                    _ => (icons::PALETTE, color::TEXT_FAINT),
+                };
+                let text =
+                    if self.settings.flat_colours { "Couleurs unies".to_owned() } else { self.resources.describe() };
+                let r = ui
+                    .add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).color(c).size(12.0)).frame(false));
+                if r.on_hover_text("Textures Minecraft : cliquer pour les paramètres").clicked() {
+                    self.settings_window.open = true;
+                }
+            });
+        });
+    }
+
+    /// Floating toolbar over the viewport: navigation mode, viewpoints, layers.
+    fn viewport_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, bounds: Option<BlockBox>) {
+        let area = egui::Rect::from_min_size(rect.min + Vec2::splat(12.0), Vec2::new(rect.width() - 24.0, 40.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+            egui::Frame::new()
+                .fill(color::CARD.gamma_multiply(0.94))
+                .stroke(egui::Stroke::new(1.0, color::BORDER))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(6, 4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let mode = self.viewport.controller.mode;
+                        let orbit = "Orbite (V) : clic gauche pour tourner, clic droit pour se déplacer, molette pour zoomer";
+                        if theme::tool_button(ui, icons::GLOBE_HEMISPHERE_WEST, mode == NavMode::Orbit, orbit).clicked() {
+                            self.viewport.controller.set_mode(NavMode::Orbit);
+                        }
+                        let fly = "Vol libre (V) : ZQSD ou WASD, Espace / Maj pour monter et descendre, glisser pour regarder, Ctrl pour accélérer";
+                        if theme::tool_button(ui, icons::AIRPLANE_TILT, mode == NavMode::Fly, fly).clicked() {
+                            self.viewport.controller.set_mode(NavMode::Fly);
+                        }
+                        ui.separator();
+                        if theme::tool_button(ui, icons::CROSSHAIR, false, "Recadrer (F)").clicked() {
+                            self.viewport.frame_all();
+                        }
+                        ui.menu_button(theme::icon(icons::CAMERA, 17.0), |ui| {
+                            for (label, key, preset) in [
+                                ("Isométrique", "1", ViewPreset::Iso),
+                                ("Dessus", "2", ViewPreset::Top),
+                                ("Face", "3", ViewPreset::Front),
+                                ("Côté", "4", ViewPreset::Side),
+                            ] {
+                                if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
+                                    self.viewport.preset(preset);
+                                    ui.close();
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text("Points de vue");
+                        ui.separator();
+                        let layered = self.filters.layer.is_some();
+                        if theme::tool_button(ui, icons::STACK, layered, "Vue par couche (Page préc. / Page suiv.)").clicked() {
+                            if layered {
+                                self.filters.layer = None;
+                            } else if let Some(b) = bounds {
+                                self.layer_value = self.layer_value.clamp(b.min.y, b.max.y - 1);
+                                self.filters.layer = Some(self.layer_value);
+                            }
+                        }
+                        if layered && let Some(b) = bounds {
+                            let slider = egui::Slider::new(&mut self.layer_value, b.min.y..=b.max.y - 1)
+                                .text("Y")
+                                .clamping(egui::SliderClamping::Always);
+                            if ui.add(slider).changed() {
+                                self.filters.layer = Some(self.layer_value);
+                            }
+                        }
+                    });
+                });
+        });
+    }
+
+    fn help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_help;
+        egui::Window::new("Raccourcis clavier").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(24.0, 6.0)).striped(true).show(ui, |ui| {
+                for (keys, what) in [
+                    ("Ctrl+O", "Ouvrir une schematic"),
+                    ("Ctrl+S", "Exporter la schematic"),
+                    ("Ctrl+Z / Ctrl+Maj+Z", "Annuler / rétablir"),
+                    ("Ctrl+,", "Paramètres"),
+                    ("V", "Orbite ↔ vol libre"),
+                    ("F", "Recadrer sur la construction"),
+                    ("1 2 3 4", "Vue isométrique, dessus, face, côté"),
+                    ("Page préc. / suiv.", "Vue par couche : monter / descendre"),
+                    ("ZQSD / WASD", "Vol libre : se déplacer"),
+                    ("Espace / Maj", "Vol libre : monter / descendre"),
+                    ("Ctrl", "Vol libre : accélérer"),
+                    ("Molette", "Zoom (orbite) ou vitesse (vol libre)"),
+                    ("F1", "Cette aide"),
+                ] {
+                    ui.label(RichText::new(keys).monospace().color(color::ACCENT));
+                    ui.label(what);
+                    ui.end_row();
+                }
+            });
+        });
+        self.show_help = open;
+    }
+
+    fn confirm_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some(confirm) = &self.confirm else { return };
+        let quitting = matches!(confirm, Confirm::Quit);
+        let (mut discard, mut cancel, mut export) = (false, false, false);
+        egui::Modal::new(egui::Id::unique("confirm-unsaved")).show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.horizontal(|ui| {
+                ui.label(theme::icon(icons::WARNING, 22.0).color(color::WARNING));
+                ui.heading("Modifications non exportées");
+            });
+            ui.label("Les modifications de cette schematic n'ont pas encore été enregistrées dans un fichier.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                export = theme::primary_button(ui, format!("{}  Exporter…", icons::FLOPPY_DISK)).clicked();
+                discard =
+                    ui.button(if quitting { "Quitter sans exporter" } else { "Ignorer les modifications" }).clicked();
+                cancel = ui.button("Annuler").clicked();
+            });
+        });
+        if export {
+            actions.push(Action::ExportDialog);
+            if !quitting {
+                self.confirm = None;
+            }
+        } else if discard {
+            match self.confirm.take() {
+                Some(Confirm::Open(path)) => self.open(ctx, path),
+                Some(Confirm::Quit) => {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                None => {}
+            }
+        } else if cancel {
+            self.confirm = None;
+        }
+    }
+}
+
+impl eframe::App for LitestudioApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && self.doc.as_ref().is_some_and(|d| d.dirty)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm::Quit);
+        }
+        self.poll_jobs(&ctx);
+        self.handle_dropped_files(&ctx);
+        let mut actions = Vec::new();
+        self.shortcuts(&ctx, &mut actions);
+
+        egui::Panel::left("nav")
+            .exact_size(64.0)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(color::BG).stroke(egui::Stroke::new(1.0, color::BORDER)))
+            .show(ui, |ui| self.nav_rail(ui, &mut actions));
+        egui::Panel::top("top")
+            .exact_size(46.0)
+            .frame(egui::Frame::new().fill(color::PANEL).inner_margin(egui::Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.top_bar(ui, &mut actions));
+        egui::Panel::bottom("status")
+            .exact_size(28.0)
+            .frame(egui::Frame::new().fill(color::BG).inner_margin(egui::Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.status_bar(ui));
+
+        let workspace = self.doc.is_some() && self.page != Page::Home;
+        let busy = self.loading.is_some() || self.view_job.is_some();
+        let page = self.page;
+        let mut cx = PageContext {
+            ctx: ctx.clone(),
+            doc: self.doc.as_ref(),
+            busy,
+            viewport: &mut self.viewport,
+            filters: &mut self.filters,
+            gpu: &self.gpu,
+            settings: &mut self.settings,
+            resources: &mut self.resources,
+            actions: &mut actions,
+        };
+        if workspace {
+            egui::Panel::right("tool")
+                .resizable(true)
+                .default_size(380.0)
+                .size_range(320.0..=620.0)
+                .frame(egui::Frame::new().fill(color::PANEL).inner_margin(egui::Margin::same(14)))
+                .show(ui, |ui| {
+                    ui.heading(page.title());
+                    ui.add_space(6.0);
+                    match page {
+                        Page::Inspect => self.inspect.panel(ui, &mut cx),
+                        Page::Replace => self.replace.panel(ui, &mut cx),
+                        Page::Split => self.split.panel(ui, &mut cx),
+                        Page::Progress => self.progress.panel(ui, &mut cx),
+                        Page::Home => {}
+                    }
+                });
+            // Region boxes on the split tool (or while showing only a selection),
+            // wrong blocks while previewing the progress result.
+            let mut overlays = self.split.tick(&mut cx, page == Page::Split);
+            overlays.extend(self.progress.overlays(&cx));
+            cx.viewport.set_overlays(overlays);
+        }
+        let mut toolbar = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(color::BG)).show(ui, |ui| {
+            if !workspace {
+                home::show(ui, &mut cx);
+                return;
+            }
+            let Some(doc) = cx.doc else { return };
+            let view = doc.shown();
+            cx.viewport.set_filter(&ctx, view, cx.filters.to_filter());
+            let response = cx.viewport.show(ui, cx.gpu, view);
+            toolbar = Some((response.rect, view.world.bounds()));
+        });
+        if let Some((rect, bounds)) = toolbar {
+            egui::Area::new(egui::Id::unique("viewport-toolbar"))
+                .fixed_pos(rect.min)
+                .order(egui::Order::Middle)
+                .show(&ctx, |ui| self.viewport_toolbar(ui, rect, bounds));
+        }
+
+        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &mut actions);
+        if self.settings_window.take_changed() {
+            self.apply_view_settings();
+            ctx.set_zoom_factor(self.settings.ui_scale);
+        }
+        if self.settings_window.take_resources_changed() {
+            if self.settings.flat_colours {
+                self.resources.use_flat_colours();
+            } else if !self.settings.resource_sources.is_empty() {
+                self.resources.load(&ctx, self.settings.resource_sources.clone());
+            }
+        }
+        self.help_window(&ctx);
+        self.confirm_window(&ctx, &mut actions);
+        self.apply(&ctx, actions);
+        self.notifications.show(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, Settings::KEY, &self.settings);
+    }
+}
+
+fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response {
+    let fg = if selected { color::ACCENT } else { color::TEXT_DIM };
+    let button = egui::Button::new(theme::icon(glyph, 22.0).color(fg))
+        .fill(if selected { color::ACCENT_DIM.gamma_multiply(0.6) } else { egui::Color32::TRANSPARENT })
+        .stroke(egui::Stroke::NONE)
+        .min_size(Vec2::splat(44.0));
+    ui.add(button)
+}
+
+fn is_litematic(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("litematic"))
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Hooks for the offscreen UI snapshot test.
+#[cfg(test)]
+impl LitestudioApp {
+    pub fn open_for_test(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.open(ctx, path);
+    }
+
+    pub fn navigate_for_test(&mut self, page: Page) {
+        self.page = page;
+    }
+
+    pub fn split_tool_for_test(&mut self) -> &mut SplitTool {
+        &mut self.split
+    }
+
+    pub fn progress_tool_for_test(&mut self) -> &mut ProgressTool {
+        &mut self.progress
+    }
+
+    /// Run one frame of the progress tool so its background work advances
+    /// even when it is not the visible tool.
+    pub fn progress_busy_for_test(&self) -> bool {
+        self.progress.is_busy_for_test()
+    }
+
+    pub fn use_resources_for_test(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>) {
+        self.settings.flat_colours = false;
+        self.resources.load(ctx, sources);
+    }
+
+    pub fn start_split_for_test(&mut self, ctx: &egui::Context) {
+        let mut actions = Vec::new();
+        let mut cx = PageContext {
+            ctx: ctx.clone(),
+            doc: self.doc.as_ref(),
+            busy: false,
+            viewport: &mut self.viewport,
+            filters: &mut self.filters,
+            gpu: &self.gpu,
+            settings: &mut self.settings,
+            resources: &mut self.resources,
+            actions: &mut actions,
+        };
+        self.split.start(&mut cx);
+    }
+
+    /// Nothing loading, meshing, splitting or baking.
+    pub fn is_idle_for_test(&self) -> bool {
+        self.loading.is_none()
+            && self.view_job.is_none()
+            && self.viewport.streaming_progress().is_none()
+            && self.split.progress().is_none()
+            && self.resources.busy_label().is_none()
+    }
+}

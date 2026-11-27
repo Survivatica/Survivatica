@@ -1,0 +1,230 @@
+//! Split a schematic into build regions that each fit in N shulker boxes.
+//!
+//! Port of the Python prototype (`prototype/python/src/litesplit/partition.py`):
+//!
+//! 1. **Guillotine partition into disjoint boxes.** The bounding box is cut
+//!    recursively by axis-aligned planes, so every region is a box, regions
+//!    never overlap and together they tile the bounding box: exact
+//!    reconstruction holds by construction.
+//! 2. **Choosing a cut.** For a box over capacity, every plane along X, Y and Z
+//!    is evaluated at once from per-slice material histograms (running sums give
+//!    the exact, non-additive slot cost of both sides of every cut), scored by
+//!
+//!    ```text
+//!    score = 1000 * (n_left + n_right)              estimated regions
+//!          + w_balance * |load_left - load_right|   even load per region
+//!          + w_shape   * (shape_left + shape_right) no thin strips
+//!          + w_gap     * (gap_left + gap_right)     no empty Y layers inside
+//!          - y_bonus   * [horizontal cut]           mild preference for floors
+//!    ```
+//! 3. **Merge pass**: neighbours sharing a full face that still fit are merged.
+//! 4. **Multi-start** over several `fill` targets (in parallel); fewest regions
+//!    wins, then best shape quality.
+//! 5. **Build order**: never build a region before one below it with an
+//!    overlapping footprint; otherwise go to the nearest buildable region.
+//!
+//! Cost: O(N log R) for N blocks and R regions, plus O(R²) for merge/order.
+
+mod order;
+mod output;
+mod partition;
+mod report;
+mod verify;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use litestudio_materials::{BlockItemResolver, MaterialLine, MaterialTable, SHULKER_CAPACITY_SLOTS};
+use litestudio_schematic::{BlockBox, Structure};
+use rayon::prelude::*;
+
+pub use order::build_order;
+pub use output::{to_litematic, to_output_regions};
+pub use report::{RegionBill, region_bills, whole_bill};
+pub use verify::{VerifyReport, verify};
+
+/// Tuning of the partitioner. `Default` matches the Python prototype.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartitionParams {
+    /// Slots available per build step (64 shulkers × 27 = 1728).
+    pub capacity: u32,
+    /// Fill targets tried by the multi-start (estimated capacity per region).
+    pub fill_targets: Vec<f32>,
+    pub w_balance: f64,
+    pub w_shape: f64,
+    pub w_gap: f64,
+    pub y_bonus: f64,
+    /// Optional cap on a region's X and Z extent (blocks).
+    pub max_span: Option<u32>,
+    /// Merge neighbouring regions that fit together.
+    pub merge: bool,
+}
+
+impl Default for PartitionParams {
+    fn default() -> Self {
+        Self {
+            capacity: SHULKER_CAPACITY_SLOTS,
+            fill_targets: vec![0.98, 0.95, 0.92, 0.88],
+            w_balance: 1.0,
+            w_shape: 1.0,
+            w_gap: 2.0,
+            y_bonus: 0.15,
+            max_span: None,
+            merge: true,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SplitError {
+    #[error("cancelled")]
+    Cancelled,
+    #[error("the schematic contains no blocks")]
+    Empty,
+    #[error("capacity must be at least 2 slots (got {0}): a single block can cost 2 items")]
+    CapacityTooSmall(u32),
+    #[error("at least one fill target is required")]
+    NoFillTarget,
+    #[error(transparent)]
+    Schematic(#[from] litestudio_schematic::Error),
+}
+
+/// One build step.
+#[derive(Debug, Clone)]
+pub struct SplitRegion {
+    /// `Region_001`, `Region_002`, ... in build order.
+    pub name: String,
+    /// Region box (air included); boxes tile the schematic's bounding box.
+    pub bounds: BlockBox,
+    /// Bounds of the blocks actually present.
+    pub content: Option<BlockBox>,
+    /// Indices into `Structure::positions/states`, sorted.
+    pub blocks: Vec<u32>,
+    pub slots: u32,
+    pub materials: Vec<MaterialLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SplitResult {
+    /// Regions in build order.
+    pub regions: Vec<SplitRegion>,
+    pub capacity: u32,
+    /// Slots if everything were built at once.
+    pub total_slots_merged: u64,
+    /// No partition can use fewer regions than this.
+    pub lower_bound: usize,
+    /// Fill target of the retained run.
+    pub fill_target: f32,
+    /// Every run of the multi-start: (fill target, regions, quality — lower is better).
+    pub tried: Vec<(f32, usize, f64)>,
+}
+
+impl SplitResult {
+    pub fn total_slots(&self) -> u64 {
+        self.regions.iter().map(|r| u64::from(r.slots)).sum()
+    }
+}
+
+/// `0.95f32` widened as the decimal the user typed (0.95), not 0.949999988…
+fn f32_to_f64_decimal(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(f64::from(v))
+}
+
+/// `Region_001` … with at least 3 digits.
+pub fn region_names(n: usize) -> Vec<String> {
+    let width = n.to_string().len().max(3);
+    (1..=n).map(|i| format!("Region_{i:0width$}")).collect()
+}
+
+/// Split `structure` into regions of at most `params.capacity` slots.
+///
+/// `progress` is called from the calling thread with values in `[0, 1]`;
+/// setting `cancel` aborts with [`SplitError::Cancelled`].
+pub fn split(
+    structure: &Structure,
+    params: &PartitionParams,
+    resolver: &BlockItemResolver,
+    progress: &dyn Fn(f32),
+    cancel: &AtomicBool,
+) -> Result<SplitResult, SplitError> {
+    if params.capacity < 2 {
+        return Err(SplitError::CapacityTooSmall(params.capacity));
+    }
+    if params.fill_targets.is_empty() {
+        return Err(SplitError::NoFillTarget);
+    }
+    let root = match (structure.block_count(), structure.bounds()) {
+        (0, _) | (_, None) => return Err(SplitError::Empty),
+        (_, Some(b)) => b,
+    };
+    let table = MaterialTable::build(&structure.palette, resolver);
+    let done = AtomicU64::new(0);
+    let ctx = partition::Ctx {
+        positions: &structure.positions,
+        states: &structure.states,
+        table: &table,
+        params,
+        cancel,
+        done_blocks: &done,
+    };
+
+    progress(0.0);
+    let runs = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            params.fill_targets.par_iter().map(|&fill| ctx.run(root, f32_to_f64_decimal(fill))).collect::<Vec<_>>()
+        });
+        let total = (structure.block_count() * params.fill_targets.len()) as f64;
+        while !worker.is_finished() {
+            progress((done.load(Ordering::Relaxed) as f64 / total * 0.95) as f32);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        worker.join().expect("partition worker panicked")
+    });
+
+    let mut tried = Vec::with_capacity(runs.len());
+    let mut best: Option<(usize, partition::Run)> = None;
+    for (run, &fill) in runs.into_iter().zip(&params.fill_targets) {
+        let run = run?;
+        tried.push((fill, run.leaves.len(), run.quality));
+        let better = best.as_ref().is_none_or(|(_, b)| (run.leaves.len(), run.quality) < (b.leaves.len(), b.quality));
+        if better {
+            best = Some((tried.len() - 1, run));
+        }
+    }
+    let (best_i, run) = best.expect("at least one fill target");
+
+    let boxes: Vec<BlockBox> = run.leaves.iter().map(|l| l.bounds).collect();
+    let order = build_order(&boxes);
+    let mut leaves: Vec<Option<partition::Leaf>> = run.leaves.into_iter().map(Some).collect();
+    let names = region_names(order.len());
+    let regions = order
+        .into_iter()
+        .zip(names)
+        .map(|(k, name)| {
+            let mut leaf = leaves[k].take().expect("each leaf ordered once");
+            leaf.idx.sort_unstable();
+            SplitRegion {
+                name,
+                bounds: leaf.bounds,
+                content: leaf.content,
+                blocks: leaf.idx,
+                slots: leaf.slots as u32,
+                materials: table.bill(&leaf.hist),
+            }
+        })
+        .collect();
+
+    let total_slots_merged = table.slots(&table.histogram(structure.states.iter().copied()));
+    progress(1.0);
+    Ok(SplitResult {
+        regions,
+        capacity: params.capacity,
+        total_slots_merged,
+        lower_bound: total_slots_merged.div_ceil(u64::from(params.capacity)).max(1) as usize,
+        fill_target: params.fill_targets[best_i],
+        tried,
+    })
+}
+
+#[cfg(test)]
+mod tests;

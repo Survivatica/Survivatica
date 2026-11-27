@@ -1,0 +1,15 @@
+[package]
+name = "litestudio-compare"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glam = "0.34.3"
+litestudio-schematic = { version = "0.1.0", path = "../schematic" }
+rayon = "1.12.0"
+rustc-hash = "2.1.3"
+
+[lints]
+workspace = true
