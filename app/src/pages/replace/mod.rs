@@ -59,9 +59,11 @@ impl ColorTable {
         {
             let g = *g;
             self.job = None;
+            // Done for this generation either way: a failure must not respawn
+            // the job every frame (block names give the fallback colours).
+            self.generation = Some(g);
             if let Ok(map) = result {
                 self.baked = Some(Arc::new(map));
-                self.generation = Some(g);
                 return true;
             }
         }
@@ -166,9 +168,7 @@ fn inventory(view: &DocView) -> Vec<(String, u64)> {
     v
 }
 
-pub fn short(id: &str) -> &str {
-    id.strip_prefix("minecraft:").unwrap_or(id)
-}
+pub use super::short_id as short;
 
 /// Inventory icon when the block has an item, else a render of the block.
 pub fn icon(cx: &mut PageContext, id: &str) -> Option<TextureHandle> {
@@ -216,18 +216,14 @@ impl ReplacePage {
     /// The document with the plan applied: same blocks, new ids, every
     /// property and block entity that can be kept is kept.
     fn build(&self, view: &DocView) -> (Structure, usize) {
-        let mapping = self.plan.mapping();
-        let catalog = BlockCatalog::embedded();
-        let mut s = (*view.structure).clone();
-        let report = s.map_states(|st| {
-            mapping.get(st.id()).map(|t| if t == AIR { BlockState::air() } else { catalog.convert(st, t) })
-        });
-        (s, report.changed)
+        apply_mapping(&view.structure, &self.plan.mapping())
     }
 
     pub fn page(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
         self.refresh(cx);
-        let Some(doc) = cx.doc else { return };
+        if cx.doc.is_none() {
+            return;
+        }
         let busy = cx.busy;
 
         egui::Panel::top("replace-header")
@@ -256,10 +252,10 @@ impl ReplacePage {
                 }
             }
         }
-        self.handle_events(cx, doc);
+        self.handle_events(cx);
     }
 
-    fn handle_events(&mut self, cx: &mut PageContext, doc: &crate::document::Document) {
+    fn handle_events(&mut self, cx: &mut PageContext) {
         for e in std::mem::take(&mut self.events) {
             match e {
                 Event::SetOverride(sources, o) => {
@@ -272,7 +268,6 @@ impl ReplacePage {
                 }
                 Event::OpenPicker(sources) => self.picker = Some(Picker::new(sources)),
                 Event::Locate(label, ids) => {
-                    let _ = doc;
                     let mapping = Some(Arc::new(self.plan.mapping()));
                     cx.push(Action::Locate(LocateRequest { label, ids, mapping }));
                 }

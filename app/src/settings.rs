@@ -49,9 +49,49 @@ impl Default for Settings {
 impl Settings {
     pub const KEY: &'static str = "litestudio-settings";
 
+    /// Values in range whatever the saved file holds (hand-edited, older
+    /// versions...): the interface scale goes straight to the zoom factor.
+    pub fn sanitized(mut self) -> Self {
+        let clamp = |v: f32, lo: f32, hi: f32, default: f32| if v.is_finite() { v.clamp(lo, hi) } else { default };
+        let d = Self::default();
+        self.ui_scale = clamp(self.ui_scale, 0.75, 1.75, d.ui_scale);
+        self.fov_degrees = clamp(self.fov_degrees, 40.0, 100.0, d.fov_degrees);
+        self.mouse_sensitivity = clamp(self.mouse_sensitivity, 0.2, 3.0, d.mouse_sensitivity);
+        self.ambient_occlusion = clamp(self.ambient_occlusion, 0.0, 1.0, d.ambient_occlusion);
+        self.split_capacity = self.split_capacity.max(2);
+        self.split_max_span = self.split_max_span.map(|s| s.clamp(8, 512));
+        self.recent_files.truncate(MAX_RECENT);
+        self
+    }
+
     pub fn push_recent(&mut self, path: PathBuf) {
         self.recent_files.retain(|p| p != &path);
         self.recent_files.insert(0, path);
         self.recent_files.truncate(MAX_RECENT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_values_are_brought_back_in_range() {
+        let s = Settings { ui_scale: 0.0, fov_degrees: f32::NAN, split_capacity: 0, ..Settings::default() }.sanitized();
+        assert_eq!(s.ui_scale, 0.75);
+        assert_eq!(s.fov_degrees, Settings::default().fov_degrees);
+        assert_eq!(s.split_capacity, 2);
+    }
+
+    #[test]
+    fn recent_files_are_deduplicated_and_bounded() {
+        let mut s = Settings::default();
+        for i in 0..12 {
+            s.push_recent(PathBuf::from(format!("{i}.litematic")));
+        }
+        s.push_recent(PathBuf::from("5.litematic"));
+        assert_eq!(s.recent_files.len(), MAX_RECENT);
+        assert_eq!(s.recent_files[0], PathBuf::from("5.litematic"));
+        assert_eq!(s.recent_files.iter().filter(|p| p.ends_with("5.litematic")).count(), 1);
     }
 }

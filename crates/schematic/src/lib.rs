@@ -20,8 +20,8 @@ mod structure;
 pub use block::BlockState;
 pub use bounds::BlockBox;
 pub use edit::EditReport;
-pub use litematic::{DEFAULT_SUB_VERSION, DEFAULT_VERSION, Litematic, Metadata, Region};
-pub use structure::{OutputRegion, Placed, Structure};
+pub use litematic::{DEFAULT_SUB_VERSION, DEFAULT_VERSION, Litematic, MAX_REGION_VOLUME, Metadata, Region};
+pub use structure::{COORD_LIMIT, OutputRegion, Placed, Structure};
 
 pub use glam::{DVec3, IVec3, UVec3};
 pub use litestudio_nbt as nbt;

@@ -31,6 +31,10 @@ impl Structure {
             let new = f(old).unwrap_or_else(|| old.clone());
             changed_state[i] = new != *old;
             changed_id[i] = !same_block_entity(old, &new);
+            // Cave air and void air are air too: the block is removed.
+            if new.is_air() {
+                continue;
+            }
             remap[i] = *index_of.entry(new.clone()).or_insert_with(|| {
                 palette.push(new);
                 (palette.len() - 1) as u32
@@ -169,6 +173,20 @@ mod tests {
         let r = s.map_states(|b| (b.name() == "chest").then(BlockState::air));
         assert_eq!(r, super::EditReport { changed: 1, removed: 1 });
         assert_eq!(s.block_count(), 3);
+        assert!(s.tile_entities.is_empty());
+    }
+
+    #[test]
+    fn replacing_with_cave_or_void_air_removes_blocks() {
+        let mut s = sample();
+        let r = s.map_states(|b| match b.name() {
+            "dirt" => Some(BlockState::simple("cave_air")),
+            "chest" => Some(BlockState::simple("void_air")),
+            _ => None,
+        });
+        assert_eq!(r, super::EditReport { changed: 2, removed: 2 });
+        assert_eq!(s.palette, vec![BlockState::air(), BlockState::simple("stone")]);
+        assert_eq!(s.states, vec![1, 1]);
         assert!(s.tile_entities.is_empty());
     }
 

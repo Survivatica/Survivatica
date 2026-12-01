@@ -68,7 +68,9 @@ pub enum Ground {
     At(i32),
 }
 
-/// Grids larger than this are refused (two bytes per cell).
+/// Grids larger than this are refused. The analysis needs about four bytes
+/// per cell (kind, flags, light level, skin mask), plus flood-fill stacks of
+/// four bytes per pushed cell in the worst case.
 pub const MAX_CELLS: u64 = 800_000_000;
 
 #[derive(Debug, Clone, Default)]
@@ -159,7 +161,8 @@ pub fn emitted_light(state: &BlockState, catalog: &BlockCatalog) -> u8 {
     if state.prop("lit") == Some("false") {
         return 0;
     }
-    let count = |key: &str| state.prop(key).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1);
+    // Candles and sea pickles come by 1 to 4: clamp whatever the file says.
+    let count = |key: &str| state.prop(key).and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4);
     match name {
         "redstone_lamp"
         | "copper_bulb"
@@ -177,7 +180,7 @@ pub fn emitted_light(state: &BlockState, catalog: &BlockCatalog) -> u8 {
             }
         }
         "furnace" | "smoker" | "blast_furnace" => 13,
-        "light" => count("level").min(15),
+        "light" => state.prop("level").and_then(|v| v.parse::<u8>().ok()).unwrap_or(15).min(15),
         "sea_pickle" => {
             if state.prop("waterlogged") == Some("true") {
                 3 * (count("pickles") + 1)
@@ -186,7 +189,7 @@ pub fn emitted_light(state: &BlockState, catalog: &BlockCatalog) -> u8 {
             }
         }
         n if n.ends_with("candle") => 3 * count("candles"),
-        _ => catalog.get(state.id()).map_or(0, |d| d.traits.emit_light),
+        _ => catalog.get(state.id()).map_or(0, |d| d.traits.emit_light).min(15),
     }
 }
 
@@ -274,23 +277,33 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) { Err("analyse annulée".into()) } else { Ok(()) }
 }
 
+/// Find the blocks of `s` that can go (see the crate docs). Out-of-range
+/// settings are clamped: `skin` to at least 1, `min_light` to at most 15.
 pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analysis, String> {
+    let cfg = Config { skin: cfg.skin.max(1), min_light: cfg.min_light.min(15), ..*cfg };
     let bounds = match (s.bounds(), s.content_bounds()) {
         (Some(a), Some(b)) => a.union(&b),
         (_, Some(b)) => b,
         _ => return Ok(Analysis::default()),
     };
-    if bounds.volume() > MAX_CELLS {
-        return Err(format!(
-            "schematic trop grande pour l'analyse ({} × {} × {} blocs)",
-            bounds.size().x,
-            bounds.size().y,
-            bounds.size().z
-        ));
+    // Sizes in i64: corners far apart could overflow i32.
+    let size = bounds.max.as_i64vec3() - bounds.min.as_i64vec3();
+    let too_big = || format!("schematic trop grande pour l'analyse ({} × {} × {} blocs)", size.x, size.y, size.z);
+    if size.min_element() <= 0 {
+        return Ok(Analysis { remove: vec![false; s.positions.len()], ..Analysis::default() });
     }
-    let size = bounds.size().as_uvec3();
-    let g = Grid { min: bounds.min, dx: size.x as usize, dy: size.y as usize, dz: size.z as usize };
+    // One more empty layer on top: above the schematic is open sky, even
+    // where its top layer is opaque (cropped terrain, a flat roof).
+    let volume = |dy: u64| (size.x as u64).checked_mul(dy).and_then(|c| c.checked_mul(size.z as u64));
+    if volume(size.y as u64).is_none_or(|v| v > MAX_CELLS)
+        || volume(size.y as u64 + 1).is_none_or(|v| v > u64::from(u32::MAX))
+    {
+        return Err(too_big());
+    }
+    let g = Grid { min: bounds.min, dx: size.x as usize, dy: size.y as usize + 1, dz: size.z as usize };
     let n = g.len();
+    // Cells of the schematic itself, without the sky layer.
+    let n_real = n - g.layer();
     let catalog = BlockCatalog::embedded();
     let kinds: Vec<u8> = s.palette.iter().map(|b| kind_of(b, catalog)).collect();
     let mut cell = vec![EMPTY; n];
@@ -309,7 +322,9 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
     if let Some(gy) = ground_y
         && gy >= bounds.min.y
     {
-        fill_ground(&g, &mut cell, ((gy - bounds.min.y) as usize).min(g.dy - 1));
+        // Never into the sky layer.
+        let top = (i64::from(gy) - i64::from(bounds.min.y)).min(g.dy as i64 - 2) as usize;
+        fill_ground(&g, &mut cell, top);
     }
     check(cancel)?;
 
@@ -326,13 +341,14 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
             }
         }
     }
-    let mut stack = Vec::new();
-    let spread = |stack: &mut Vec<usize>, flags: &mut [u8]| {
+    // Stacks of u32 (the grid has fewer than 2^32 cells): half the memory.
+    let mut stack: Vec<u32> = Vec::new();
+    let spread = |stack: &mut Vec<u32>, flags: &mut [u8]| {
         while let Some(i) = stack.pop() {
-            g.neighbours(i, |j| {
+            g.neighbours(i as usize, |j| {
                 if flags[j] & REACH == 0 && !solid(cell[j]) {
                     flags[j] |= REACH;
-                    stack.push(j);
+                    stack.push(j as u32);
                 }
             });
         }
@@ -351,7 +367,7 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
             for j in side.into_iter().flatten() {
                 if flags[j] & REACH == 0 && !solid(cell[j]) {
                     flags[j] |= REACH;
-                    stack.push(j);
+                    stack.push(j as u32);
                 }
             }
             spread(&mut stack, &mut flags);
@@ -396,13 +412,13 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
             }
             component.clear();
             flags[i] |= SEEN;
-            stack.push(i);
+            stack.push(i as u32);
             while let Some(c) = stack.pop() {
                 component.push(c);
-                g.neighbours(c, |j| {
+                g.neighbours(c as usize, |j| {
                     if flags[j] & (OPEN | REACH | SEEN) == 0 && !solid(cell[j]) {
                         flags[j] |= SEEN;
-                        stack.push(j);
+                        stack.push(j as u32);
                     }
                 });
             }
@@ -410,13 +426,13 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
             if component.len() >= cfg.min_pocket as usize {
                 pockets_kept += 1;
                 for &c in &component {
-                    flags[c] |= OPEN;
+                    flags[c as usize] |= OPEN;
                 }
             }
         }
         check(cancel)?;
     }
-    let open_cells = flags.iter().filter(|&&f| f & OPEN != 0).count() as u64;
+    let open_cells = flags[..n_real].iter().filter(|&&f| f & OPEN != 0).count() as u64;
 
     // 3. Skin: dilate open air by a cube of radius `skin`, one axis at a time.
     let mut near: Vec<bool> = flags.iter().map(|&f| f & OPEN != 0).collect();
@@ -434,7 +450,7 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
 
     // 4. Safety rules.
     if let Some(y_max) = cfg.y_max {
-        let from = (y_max + 1 - bounds.min.y).clamp(0, g.dy as i32) as usize;
+        let from = (i64::from(y_max) + 1 - i64::from(bounds.min.y)).clamp(0, g.dy as i64) as usize;
         for f in &mut flags[from * g.layer()..] {
             *f |= KEEP;
         }
@@ -517,12 +533,12 @@ fn auto_ground(g: &Grid, cell: &[u8]) -> Option<i32> {
 /// build is never buried, even under trees.
 fn fill_ground(g: &Grid, cell: &mut [u8], top: usize) {
     let layer = g.layer();
-    let mut stack = Vec::new();
+    let mut stack: Vec<u32> = Vec::new();
     for c in 0..layer {
         if (0..=top).all(|y| cell[y * layer + c] == EMPTY) {
             for y in 0..=top {
                 cell[y * layer + c] = SOLID;
-                stack.push(y * layer + c);
+                stack.push((y * layer + c) as u32);
             }
         }
     }
@@ -536,11 +552,11 @@ fn fill_ground(g: &Grid, cell: &mut [u8], top: usize) {
         }
     }
     while let Some(i) = stack.pop() {
-        g.neighbours(i, |j| {
+        g.neighbours(i as usize, |j| {
             let (y, c) = (j / layer, j % layer);
             if cell[j] == EMPTY && y <= top && highest[c].is_some_and(|h| h > y) {
                 cell[j] = SOLID;
-                stack.push(j);
+                stack.push(j as u32);
             }
         });
     }
@@ -584,6 +600,7 @@ fn light_levels(g: &Grid, cell: &[u8], sources: impl Iterator<Item = (usize, u8)
         }
     }
     for (i, e) in sources {
+        let e = e.min(15);
         if e > light[i] {
             light[i] = e;
             buckets[usize::from(e)].push(i as u32);

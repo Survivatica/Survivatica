@@ -3,7 +3,11 @@ use std::path::Path;
 use glam::{IVec3, UVec3};
 use litestudio_nbt::{self as nbt, Compound, CompoundExt, List, Tag};
 
-use crate::{BlockBox, BlockState, Error, Result, bits};
+use crate::{BlockBox, BlockState, COORD_LIMIT, Error, Result, bits};
+
+/// Largest region volume accepted when reading a file, in blocks (air
+/// included): 512 Mi, i.e. 2 GiB of unpacked palette indices.
+pub const MAX_REGION_VOLUME: u64 = 1 << 29;
 
 /// Litematica format version written by Litematica for MC 1.20.5+.
 pub const DEFAULT_VERSION: i32 = 7;
@@ -56,7 +60,7 @@ impl Region {
     }
 
     pub fn dims(&self) -> UVec3 {
-        self.size.abs().as_uvec3()
+        unsigned_abs(self.size)
     }
 
     /// Min corner in schematic coordinates.
@@ -89,21 +93,13 @@ impl Region {
     }
 
     fn from_nbt(name: &str, c: &Compound) -> Result<Self> {
-        let vec3 = |key: &str| -> Result<IVec3> {
-            let v = c.compound(key)?;
-            Ok(IVec3::new(v.int("x")? as i32, v.int("y")? as i32, v.int("z")? as i32))
-        };
-        let position = vec3("Position")?;
-        let size = vec3("Size")?;
-        if size.cmpeq(IVec3::ZERO).any() {
-            return Err(Error::Format(format!("region `{name}` has a zero dimension")));
-        }
+        let position = int_vec3(name, c, "Position")?;
+        let size = int_vec3(name, c, "Size")?;
+        let volume = checked_volume(name, position, size)?;
         let palette = c.list("BlockStatePalette")?.compounds().map(BlockState::from_nbt).collect::<Result<Vec<_>>>()?;
         if palette.is_empty() {
             return Err(Error::Format(format!("region `{name}` has an empty palette")));
         }
-        let d = size.abs().as_uvec3();
-        let volume = d.x as usize * d.y as usize * d.z as usize;
         let nbits = bits::bits_for_palette(palette.len());
         let blocks = bits::unpack(c.long_array("BlockStates")?, volume, nbits)
             .ok_or_else(|| Error::Format(format!("region `{name}`: BlockStates has the wrong length")))?;
@@ -149,6 +145,49 @@ impl Region {
         c.insert("BlockStates".into(), Tag::LongArray(bits::pack(&self.blocks, nbits)));
         c
     }
+}
+
+/// `|v|` per component, without overflow on `i32::MIN`.
+fn unsigned_abs(v: IVec3) -> UVec3 {
+    UVec3::new(v.x.unsigned_abs(), v.y.unsigned_abs(), v.z.unsigned_abs())
+}
+
+/// Read an `{x, y, z}` compound of integers that must fit in an `i32`.
+fn int_vec3(name: &str, c: &Compound, key: &str) -> Result<IVec3> {
+    let v = c.compound(key)?;
+    let axis = |a: &str| -> Result<i32> {
+        let n = v.int(a)?;
+        i32::try_from(n).map_err(|_| Error::Format(format!("region `{name}`: {key}.{a} = {n} is out of range")))
+    };
+    Ok(IVec3::new(axis("x")?, axis("y")?, axis("z")?))
+}
+
+/// Check a region's `Position` and `Size` against the coordinate limit
+/// ([`COORD_LIMIT`]) and the volume budget ([`MAX_REGION_VOLUME`]); returns
+/// the region's volume.
+fn checked_volume(name: &str, position: IVec3, size: IVec3) -> Result<usize> {
+    if size.cmpeq(IVec3::ZERO).any() {
+        return Err(Error::Format(format!("region `{name}` has a zero dimension")));
+    }
+    let limit = i64::from(COORD_LIMIT);
+    for axis in 0..3 {
+        let (p, s) = (i64::from(position[axis]), i64::from(size[axis]));
+        let (lo, hi) = if s > 0 { (p, p + s - 1) } else { (p + s + 1, p) };
+        if lo < -limit || hi >= limit {
+            return Err(Error::Format(format!(
+                "region `{name}` spans {lo}..={hi} on axis {}, beyond the supported coordinates (±{COORD_LIMIT})",
+                ["x", "y", "z"][axis]
+            )));
+        }
+    }
+    let d = unsigned_abs(size).as_u64vec3();
+    let volume = d.x.checked_mul(d.y).and_then(|v| v.checked_mul(d.z)).filter(|&v| v <= MAX_REGION_VOLUME);
+    volume.map(|v| v as usize).ok_or_else(|| {
+        Error::Format(format!(
+            "region `{name}` is {}x{}x{} blocks, more than the supported {MAX_REGION_VOLUME} blocks",
+            d.x, d.y, d.z
+        ))
+    })
 }
 
 /// A whole `.litematic` file.
@@ -271,5 +310,87 @@ impl Litematic {
 
     pub fn enclosing_box(&self) -> Option<BlockBox> {
         self.regions.iter().map(Region::bounds).reduce(|a, b| a.union(&b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Litematic {
+        let mut region = Region::new("r", IVec3::ZERO, UVec3::new(2, 1, 1));
+        region.palette.push(BlockState::simple("stone"));
+        region.blocks = vec![1, 0];
+        Litematic {
+            version: DEFAULT_VERSION,
+            sub_version: Some(DEFAULT_SUB_VERSION),
+            data_version: 1,
+            metadata: Metadata::default(),
+            regions: vec![region],
+        }
+    }
+
+    /// The NBT of `sample()` with its region compound edited by `edit`.
+    fn read_edited(edit: impl FnOnce(&mut Compound)) -> Result<Litematic> {
+        let mut root = sample().to_nbt();
+        let regions = root.get_mut("Regions").and_then(Tag::as_compound_mut).unwrap();
+        edit(regions.get_mut("r").and_then(Tag::as_compound_mut).unwrap());
+        Litematic::from_nbt(&root)
+    }
+
+    fn set_vec3(region: &mut Compound, key: &str, x: Tag, y: Tag, z: Tag) {
+        let v = region.get_mut(key).and_then(Tag::as_compound_mut).unwrap();
+        v.insert("x".into(), x);
+        v.insert("y".into(), y);
+        v.insert("z".into(), z);
+    }
+
+    fn format_error(r: Result<Litematic>) -> String {
+        match r {
+            Err(Error::Format(m)) => m,
+            other => panic!("expected a format error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sample_reads_back() {
+        let lit = read_edited(|_| {}).unwrap();
+        assert_eq!(lit.regions[0].blocks, vec![1, 0]);
+    }
+
+    #[test]
+    fn size_of_i32_min_is_rejected() {
+        let r = read_edited(|c| set_vec3(c, "Size", Tag::Int(i32::MIN), Tag::Int(1), Tag::Int(1)));
+        assert!(format_error(r).contains("beyond the supported coordinates"));
+    }
+
+    #[test]
+    fn huge_size_is_rejected_before_allocating() {
+        let big = Tag::Int(1 << 19);
+        let r = read_edited(|c| set_vec3(c, "Size", big.clone(), big.clone(), big));
+        assert!(format_error(r).contains("more than the supported"));
+        // Far beyond the budget, with every corner inside the coordinate limit.
+        let r = read_edited(|c| set_vec3(c, "Size", Tag::Int(-(1 << 20)), Tag::Int(1 << 20), Tag::Int(1 << 20)));
+        assert!(matches!(r, Err(Error::Format(_))));
+    }
+
+    #[test]
+    fn out_of_range_positions_are_rejected() {
+        let r = read_edited(|c| set_vec3(c, "Position", Tag::Int(COORD_LIMIT - 1), Tag::Int(0), Tag::Int(0)));
+        assert!(format_error(r).contains("beyond the supported coordinates"), "position + size overflows the limit");
+        let r = read_edited(|c| set_vec3(c, "Position", Tag::Int(0), Tag::Int(i32::MAX), Tag::Int(0)));
+        assert!(matches!(r, Err(Error::Format(_))));
+        let r = read_edited(|c| set_vec3(c, "Position", Tag::Long(1 << 32), Tag::Int(0), Tag::Int(0)));
+        assert!(format_error(r).contains("out of range"), "a long is not truncated");
+        let r = read_edited(|c| set_vec3(c, "Position", Tag::Int(-COORD_LIMIT), Tag::Int(0), Tag::Int(0)));
+        assert!(r.is_ok());
+    }
+
+    #[test]
+    fn wrong_block_states_length_is_rejected() {
+        let r = read_edited(|c| {
+            c.insert("BlockStates".into(), Tag::LongArray(vec![0; 3]));
+        });
+        assert!(format_error(r).contains("wrong length"));
     }
 }

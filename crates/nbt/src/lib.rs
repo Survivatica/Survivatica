@@ -195,6 +195,14 @@ pub enum Error {
     TooDeep(usize),
     #[error("invalid string encoding")]
     InvalidString,
+    #[error("decompressed data exceeds {0} bytes")]
+    DecompressedTooLarge(u64),
+    #[error("string of {0} bytes exceeds the NBT limit of 65535 bytes")]
+    StringTooLong(usize),
+    #[error("array or list of {0} elements exceeds the NBT limit of 2147483647")]
+    ArrayTooLong(usize),
+    #[error("list of type {expected} contains a tag of type {found}")]
+    HeterogeneousList { expected: u8, found: u8 },
     #[error("missing key `{0}`")]
     MissingKey(String),
     #[error("key `{0}` is not a {1}")]

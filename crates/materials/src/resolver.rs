@@ -69,8 +69,9 @@ const LEGACY_RENAMES: &[(&str, &str)] = &[
 const FLUIDS: &[(&str, &str)] =
     &[("water", "water_bucket"), ("lava", "lava_bucket"), ("powder_snow", "powder_snow_bucket")];
 
-/// Properties that encode "several items in one block".
-const COUNT_PROPERTIES: &[&str] = &["candles", "pickles", "eggs", "layers", "flower_amount", "segment_amount"];
+/// Properties that encode "several items in one block", with their vanilla maximum.
+const COUNT_PROPERTIES: &[(&str, u32)] =
+    &[("candles", 4), ("pickles", 4), ("eggs", 4), ("layers", 8), ("flower_amount", 4), ("segment_amount", 4)];
 
 const WALL_VARIANTS: &[(&str, &str)] = &[
     ("_wall_hanging_sign", "_hanging_sign"),
@@ -141,15 +142,8 @@ impl BlockItemResolver {
         if name.ends_with("_slab") && state.prop("type") == Some("double") {
             count = 2;
         }
-        for p in COUNT_PROPERTIES {
-            if let Some(n) = state
-                .prop(p)
-                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|v| v.parse().ok())
-            {
-                count = n;
-                break;
-            }
+        if let Some(n) = COUNT_PROPERTIES.iter().find_map(|&(p, max)| item_count(state.prop(p)?, max)) {
+            count = n;
         }
 
         if let Some(plant) = name.strip_prefix("potted_") {
@@ -182,6 +176,17 @@ impl BlockItemResolver {
         }
         name.to_owned()
     }
+}
+
+/// Items counted by a count property's `value`, within `1..=max` (vanilla
+/// never goes beyond `max`, and a block always costs at least one item).
+/// `None` when the value is not a number.
+fn item_count(value: &str, max: u32) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // All digits: parsing only fails on overflow.
+    Some(value.parse().unwrap_or(u32::MAX).clamp(1, max))
 }
 
 #[cfg(test)]
@@ -226,6 +231,24 @@ mod tests {
         ];
         for (state, expected) in cases {
             assert_eq!(&items(state), expected, "{state}");
+        }
+    }
+
+    #[test]
+    fn count_properties_are_clamped_to_vanilla_maxima() {
+        let cases = [
+            (bs("candle", &[("candles", "1000000")]), 4),
+            (bs("candle", &[("candles", "99999999999999999999999")]), 4),
+            (bs("candle", &[("candles", "0")]), 1),
+            (bs("sea_pickle", &[("pickles", "9")]), 4),
+            (bs("turtle_egg", &[("eggs", "7")]), 4),
+            (bs("snow", &[("layers", "8")]), 8),
+            (bs("snow", &[("layers", "12")]), 8),
+            (bs("pink_petals", &[("flower_amount", "5")]), 4),
+            (bs("leaf_litter", &[("segment_amount", "40")]), 4),
+        ];
+        for (state, count) in cases {
+            assert_eq!(items(&state)[0].1, count, "{state}");
         }
     }
 

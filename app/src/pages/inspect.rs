@@ -8,7 +8,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Layout, RichText, Sense};
 use litestudio_schematic::Structure;
 
-use super::{Action, PageContext, ViewFilters};
+use super::{Action, PageContext, short_id as short};
 use crate::document::{DocView, minecraft_version};
 use crate::icons;
 use crate::resources::IconKey;
@@ -43,10 +43,6 @@ fn block_types(view: &DocView) -> Vec<BlockType> {
     }
     out.sort_by_key(|t| std::cmp::Reverse(t.count));
     out
-}
-
-fn short(id: &str) -> &str {
-    id.split_once(':').map_or(id, |(_, n)| n)
 }
 
 /// `structure` without any block whose id is in `ids`.
@@ -203,7 +199,7 @@ impl InspectTool {
                         );
                         if ui.small_button(format!("{}  Tout afficher", icons::EYE)).clicked() {
                             for id in &ids {
-                                cx.filters.toggle_block_type(&s.palette, id);
+                                cx.filters.toggle_block_type(id);
                             }
                         }
                         let delete = ui
@@ -216,7 +212,7 @@ impl InspectTool {
                         if delete.clicked() {
                             delete_types(cx, &doc.structure().clone(), &ids);
                             for id in &ids {
-                                cx.filters.toggle_block_type(&s.palette, id);
+                                cx.filters.toggle_block_type(id);
                             }
                         }
                     });
@@ -238,6 +234,7 @@ impl InspectTool {
                 let on = cx.filters.shows_block_type(&t.id);
                 let state = s.palette[t.sample as usize].clone();
                 let mut row_click = false;
+                let row_left = ui.max_rect().left();
                 ui.horizontal(|ui| {
                     ui.set_min_height(24.0);
                     // Icon and name: the click target, apart from the buttons.
@@ -261,7 +258,9 @@ impl InspectTool {
                         })
                         .clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let hovered = ui.rect_contains_pointer(ui.max_rect().expand2(egui::vec2(600.0, 0.0)));
+                        // The buttons show when the pointer is on this row (not elsewhere at its height).
+                        let row = ui.max_rect().with_min_x(row_left);
+                        let hovered = ui.rect_contains_pointer(row);
                         if hovered || on {
                             let trash = ui
                                 .add_enabled(
@@ -308,11 +307,10 @@ impl InspectTool {
             }
         });
         if let Some(id) = toggle {
-            cx.filters.toggle_block_type(&s.palette, &id);
+            cx.filters.toggle_block_type(&id);
         }
         if let Some(id) = delete {
-            let label = ViewFilters::block_type_label(&id);
-            cx.filters.blocks.retain(|(l, _)| *l != label);
+            cx.filters.remove_block_type(&id);
             delete_types(cx, &doc.structure().clone(), &[id]);
         }
     }

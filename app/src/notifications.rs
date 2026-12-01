@@ -28,6 +28,10 @@ pub struct Notifications {
 impl Notifications {
     pub fn push(&mut self, level: Level, text: impl Into<String> + AsRef<str>) {
         let secs = if level == Level::Error { 8 } else { 3 };
+        // Errors fade from the screen: keep them in the log too.
+        if level == Level::Error {
+            log::error!("{}", text.as_ref());
+        }
         // The same message twice: just extend the first one.
         if let Some(t) = self.toasts.iter_mut().find(|t| t.text == text.as_ref()) {
             t.until = Instant::now() + Duration::from_secs(secs);

@@ -334,6 +334,10 @@ pub fn compute(inventory: &[(String, u64)], config: &Config, rgb: &dyn Fn(&str) 
         let mut classes: HashMap<String, Class> = HashMap::new();
         let mut class = |id: &str| *classes.entry(id.to_owned()).or_insert_with(|| Class::of(id));
         let limit = max_distance(config.rare.min_similarity);
+        // Types already merged into each alive type (directly or not): a
+        // type that absorbed others takes them along when it moves, so its
+        // substitute must be close enough to all of them.
+        let mut absorbed: HashMap<String, Vec<String>> = HashMap::new();
         for (r, _) in order {
             let n = alive[&r];
             if n >= config.rare.threshold || protected.contains(r.as_str()) {
@@ -344,6 +348,7 @@ pub fn compute(inventory: &[(String, u64)], config: &Config, rgb: &dyn Fn(&str) 
                 rare_notes.insert(r.clone(), Note::Protected);
                 continue;
             }
+            let group = absorbed.remove(&r).unwrap_or_default();
             let mut best: Option<(f32, u64, String)> = None;
             for (c, &m) in &alive {
                 // Common blocks, blocks that stay anyway (manual choices), or
@@ -353,10 +358,14 @@ pub fn compute(inventory: &[(String, u64)], config: &Config, rgb: &dyn Fn(&str) 
                     continue;
                 }
                 let cc = class(c);
-                if !cr.accepts(&cc) {
+                if !cr.accepts(&cc) || !group.iter().all(|g| class(g).accepts(&cc)) {
                     continue;
                 }
-                let d = colors.distance(&r, c) + cr.penalty(&cc);
+                // Distance to the farthest of the types that would move.
+                let mut d = colors.distance(&r, c) + cr.penalty(&cc);
+                for g in &group {
+                    d = d.max(colors.distance(g, c) + class(g).penalty(&cc));
+                }
                 let better = match &best {
                     None => true,
                     Some((bd, bm, bc)) => d < *bd || (d == *bd && (m > *bm || (m == *bm && c < bc))),
@@ -369,6 +378,9 @@ pub fn compute(inventory: &[(String, u64)], config: &Config, rgb: &dyn Fn(&str) 
                 Some((d, _, c)) if d <= limit => {
                     *alive.get_mut(&c).expect("candidate is alive") += n;
                     alive.remove(&r);
+                    let into = absorbed.entry(c.clone()).or_default();
+                    into.extend(group);
+                    into.push(r.clone());
                     redirect.insert(r, c);
                 }
                 other => {
@@ -378,13 +390,12 @@ pub fn compute(inventory: &[(String, u64)], config: &Config, rgb: &dyn Fn(&str) 
             }
         }
     }
+    // Redirects always point to a type still alive, and a redirected type
+    // leaves `alive` for good: chains end, there are no cycles.
     let resolve = |id: &str| -> Option<String> {
         let mut cur = redirect.get(id)?;
-        for _ in 0..64 {
-            match redirect.get(cur) {
-                Some(next) => cur = next,
-                None => break,
-            }
+        while let Some(next) = redirect.get(cur) {
+            cur = next;
         }
         Some(cur.clone())
     };

@@ -5,6 +5,15 @@ use crate::{Compound, Error, List, Tag, mutf8, tag_id::*};
 
 const MAX_DEPTH: usize = 512;
 
+/// Upper bound on the size of decompressed NBT data, against decompression bombs.
+const MAX_DECOMPRESSED: u64 = 1 << 30;
+
+/// Upper bound on the buffer reserved before decompressing (it grows as needed).
+const MAX_INITIAL_RESERVE: usize = 1 << 28;
+
+/// Upper bound on the number of list items reserved before they are parsed.
+const MAX_LIST_RESERVE: usize = 4096;
+
 /// Read a file, transparently handling gzip/zlib compression.
 /// Returns the root compound and its (usually empty) name.
 pub fn read_file(path: impl AsRef<Path>) -> Result<(String, Compound), Error> {
@@ -20,22 +29,8 @@ pub fn from_reader(mut r: impl Read) -> Result<(String, Compound), Error> {
 
 /// Parse NBT bytes, decompressing them first when they are gzip or zlib data.
 pub fn from_bytes(raw: &[u8]) -> Result<(String, Compound), Error> {
-    let decompressed;
-    let data: &[u8] = match raw {
-        [0x1F, 0x8B, ..] => {
-            let mut v = Vec::with_capacity(raw.len() * 8);
-            flate2::read::MultiGzDecoder::new(raw).read_to_end(&mut v)?;
-            decompressed = v;
-            &decompressed
-        }
-        [0x78, b, ..] if (u16::from(0x78u8) << 8 | u16::from(*b)) % 31 == 0 => {
-            let mut v = Vec::with_capacity(raw.len() * 8);
-            flate2::read::ZlibDecoder::new(raw).read_to_end(&mut v)?;
-            decompressed = v;
-            &decompressed
-        }
-        _ => raw,
-    };
+    let decompressed = decompress(raw, MAX_DECOMPRESSED)?;
+    let data: &[u8] = decompressed.as_deref().unwrap_or(raw);
     let mut p = Parser { data, pos: 0 };
     let id = p.u8()?;
     if id != COMPOUND {
@@ -44,6 +39,40 @@ pub fn from_bytes(raw: &[u8]) -> Result<(String, Compound), Error> {
     let name = p.string()?;
     let root = p.compound(0)?;
     Ok((name, root))
+}
+
+/// Decompress gzip or zlib data, refusing to produce more than `limit` bytes.
+/// Returns `None` when `raw` is not compressed.
+pub(crate) fn decompress(raw: &[u8], limit: u64) -> Result<Option<Vec<u8>>, Error> {
+    match raw {
+        [0x1F, 0x8B, ..] => read_bounded(flate2::read::MultiGzDecoder::new(raw), raw.len(), limit).map(Some),
+        [0x78, b, ..] if (u16::from(0x78u8) << 8 | u16::from(*b)) % 31 == 0 => {
+            read_bounded(flate2::read::ZlibDecoder::new(raw), raw.len(), limit).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Read `decoder` to the end, failing once more than `limit` bytes come out.
+fn read_bounded(decoder: impl Read, compressed_len: usize, limit: u64) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::with_capacity(compressed_len.saturating_mul(4).min(MAX_INITIAL_RESERVE));
+    decoder.take(limit.saturating_add(1)).read_to_end(&mut out)?;
+    if out.len() as u64 > limit {
+        return Err(Error::DecompressedTooLarge(limit));
+    }
+    Ok(out)
+}
+
+/// Smallest encoded size of a payload of type `id`, or `None` for an invalid type.
+fn min_payload_len(id: u8) -> Option<usize> {
+    Some(match id {
+        BYTE | COMPOUND => 1,
+        SHORT | STRING => 2,
+        INT | FLOAT | BYTE_ARRAY | INT_ARRAY | LONG_ARRAY => 4,
+        LONG | DOUBLE => 8,
+        LIST => 5,
+        _ => return None,
+    })
 }
 
 struct Parser<'a> {
@@ -96,6 +125,10 @@ impl<'a> Parser<'a> {
     }
 
     fn payload(&mut self, id: u8, depth: usize) -> Result<Tag, Error> {
+        // Lists nest through `payload` without going through `compound`.
+        if depth > MAX_DEPTH {
+            return Err(Error::TooDeep(MAX_DEPTH));
+        }
         Ok(match id {
             BYTE => Tag::Byte(self.u8()? as i8),
             SHORT => Tag::Short(i16::from_be_bytes(self.array()?)),
@@ -111,11 +144,15 @@ impl<'a> Parser<'a> {
             LIST => {
                 let element_type = self.u8()?;
                 let n = self.len()?;
-                if element_type == END && n > 0 {
-                    return Err(Error::InvalidTag(END));
+                if n == 0 {
+                    return Ok(Tag::List(List { element_type, items: Vec::new() }));
                 }
+                let min_len = min_payload_len(element_type).ok_or(Error::InvalidTag(element_type))?;
                 // Guard against absurd lengths before allocating.
-                let mut items = Vec::with_capacity(n.min(self.data.len() - self.pos));
+                if n > (self.data.len() - self.pos) / min_len {
+                    return Err(Error::Eof);
+                }
+                let mut items = Vec::with_capacity(n.min(MAX_LIST_RESERVE));
                 for _ in 0..n {
                     items.push(self.payload(element_type, depth + 1)?);
                 }

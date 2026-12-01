@@ -1,5 +1,7 @@
-//! Tests against the official 1.21.11 client jar, skipped when it is absent
-//! (`~/.cache/litestudio/versions/1.21.11.jar`).
+//! Tests against the official 1.21.11 client jar
+//! (`~/.cache/litestudio/versions/1.21.11.jar`). Ignored by default so that
+//! they never pass without running; with the jar in place, run them with
+//! `cargo test -p litestudio-assets -- --ignored`.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -13,12 +15,9 @@ fn jar() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn packs() -> Option<ResourcePacks> {
-    let Some(j) = jar() else {
-        eprintln!("1.21.11 client jar not found, skipping");
-        return None;
-    };
-    Some(ResourcePacks::open(&[j]).unwrap())
+fn packs() -> ResourcePacks {
+    let j = jar().expect("1.21.11 client jar not found in the cache (see the module docs)");
+    ResourcePacks::open(&[j]).unwrap()
 }
 
 fn all_block_names() -> Vec<String> {
@@ -41,8 +40,9 @@ fn tex(pal: &BakedPalette, layer: u16) -> &str {
 }
 
 #[test]
+#[ignore = "needs a Minecraft client jar"]
 fn every_block_bakes() {
-    let Some(p) = packs() else { return };
+    let p = packs();
     let mut palette = vec![BlockState::air()];
     palette.extend(all_block_names().iter().map(|n| BlockState::simple(n)));
     let t = Instant::now();
@@ -76,8 +76,9 @@ fn every_block_bakes() {
 }
 
 #[test]
+#[ignore = "needs a Minecraft client jar"]
 fn typical_palette_bakes_fast() {
-    let Some(p) = packs() else { return };
+    let p = packs();
     let names = all_block_names();
     let palette: Vec<BlockState> =
         std::iter::once(BlockState::air()).chain(names.iter().take(300).map(|n| BlockState::simple(n))).collect();
@@ -89,8 +90,9 @@ fn typical_palette_bakes_fast() {
 }
 
 #[test]
+#[ignore = "needs a Minecraft client jar"]
 fn hand_picked_states() {
-    let Some(p) = packs() else { return };
+    let p = packs();
 
     let (b, pal) = bake(&p, st("stone", &[]));
     assert!(b.occludes && b.layer == RenderLayer::Solid);
@@ -166,8 +168,9 @@ fn hand_picked_states() {
 }
 
 #[test]
+#[ignore = "needs a Minecraft client jar"]
 fn icons_resolve() {
-    let Some(p) = packs() else { return };
+    let p = packs();
     for item in [
         "stone",
         "grass_block",

@@ -16,7 +16,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 use litestudio_prune::{Analysis, Config, Ground, analyse};
 use litestudio_schematic::Structure;
 
-use super::{Action, PageContext};
+use super::{Action, PageContext, short_id as short};
 use crate::icons;
 use crate::jobs::Job;
 use crate::notifications::Level;
@@ -119,10 +119,9 @@ fn compute(
         }
     };
     let mut kept = structure.clone();
-    kept.retain_blocks(|i| !remove[i]);
+    let removed_count = kept.retain_blocks(|i| !remove[i]);
     let mut removed = structure.clone();
-    let removed_count = removed.retain_blocks(|i| remove[i]);
-    let removed_count = structure.block_count() - removed_count;
+    removed.retain_blocks(|i| remove[i]);
     let mut counts = vec![0u64; structure.palette.len()];
     for (&st, _) in structure.states.iter().zip(&remove).filter(|(_, r)| **r) {
         counts[st as usize] += 1;
@@ -140,10 +139,10 @@ fn compute(
     })
 }
 
-/// Quick groups of the "Par type" tab: (label, does this block id belong).
 /// Does a block name belong to a group.
 type Belongs = fn(&str) -> bool;
 
+/// Quick groups of the "Par type" tab: (label, does this block name belong).
 const GROUPS: &[(&str, Belongs)] = &[
     ("Liquides", |n| matches!(n, "water" | "lava" | "bubble_column")),
     ("Végétation", |n| {
@@ -314,6 +313,11 @@ impl PruneTool {
         }
     }
 
+    /// "Below Y a" and "above Y b" with a > b would remove everything.
+    fn heights_conflict(&self) -> bool {
+        self.tab == Tab::Height && self.below_on && self.above_on && self.below > self.above
+    }
+
     fn request(&self) -> Request {
         match self.tab {
             Tab::Smart => Request::Smart(self.config()),
@@ -418,7 +422,7 @@ impl PruneTool {
             });
             ui.add_space(6.0);
             let n = current.as_ref().map_or(0, |(_, o)| o.removed_count);
-            let enabled = n > 0 && !cx.busy;
+            let enabled = n > 0 && !cx.busy && !self.heights_conflict();
             let r = ui.add_enabled_ui(enabled, |ui| {
                 theme::primary_button(ui, format!("{}  Retirer {} blocs", icons::TRASH, format_count(n as u64)))
                     .on_hover_text("Modifie la schematic (annulable avec Ctrl+Z). Pense à l'exporter ensuite.")
@@ -636,6 +640,18 @@ impl PruneTool {
                 }
             }
             ui.add_space(2.0);
+            if self.heights_conflict() {
+                ui.label(
+                    RichText::new(format!(
+                        "{}  La limite basse (Y {}) est au-dessus de la limite haute (Y {}) : tout serait retiré.",
+                        icons::WARNING,
+                        self.below,
+                        self.above
+                    ))
+                    .color(color::WARNING)
+                    .size(12.0),
+                );
+            }
             let kept = match (self.below_on, self.above_on) {
                 (true, true) => format!("Garde de Y {} à Y {}", self.below, self.above),
                 (true, false) => format!("Garde à partir de Y {}", self.below),
@@ -725,10 +741,6 @@ impl PruneTool {
             }
         });
     }
-}
-
-fn short(id: &str) -> &str {
-    id.split_once(':').map_or(id, |(_, n)| n)
 }
 
 fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome>, running: bool) {

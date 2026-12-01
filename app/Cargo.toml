@@ -18,7 +18,6 @@ litestudio-compare = { version = "0.1.0", path = "../crates/compare" }
 litestudio-materials = { version = "0.1.0", path = "../crates/materials" }
 litestudio-mesh = { version = "0.1.0", path = "../crates/mesh" }
 litestudio-prune = { version = "0.1.0", path = "../crates/prune" }
-litestudio-nbt = { version = "0.1.0", path = "../crates/nbt" }
 litestudio-render = { version = "0.1.0", path = "../crates/render" }
 litestudio-schematic = { version = "0.1.0", path = "../crates/schematic" }
 litestudio-split = { version = "0.1.0", path = "../crates/split" }

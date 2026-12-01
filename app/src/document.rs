@@ -1,8 +1,10 @@
 //! An opened schematic: its current content, the derived 3D view, and the
 //! edit history.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use litestudio_assets::ResourcePacks;
@@ -69,6 +71,9 @@ struct Snapshot {
 }
 
 pub struct Document {
+    /// Unique per opened file: background results carry it, so a result
+    /// computed for one document is never applied to another.
+    pub id: u64,
     pub path: PathBuf,
     pub regions: Vec<SourceRegion>,
     pub view: DocView,
@@ -76,14 +81,23 @@ pub struct Document {
     pub load_time: Duration,
     /// Increments on every change of content (edit, undo, redo).
     pub revision: u64,
-    /// Content differs from the file on disk.
-    pub dirty: bool,
-    undo: Vec<Snapshot>,
+    /// Content of the file on disk (loaded or last exported).
+    saved: Arc<Structure>,
+    undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
 }
 
-/// Keep at most this many undo steps.
+/// Keep at most this many undo steps…
 const MAX_HISTORY: usize = 30;
+/// …and about this much memory for them (each step is a whole structure).
+const MAX_HISTORY_BYTES: usize = 1 << 30;
+
+/// Approximate memory of a structure: 16 bytes per block plus extras.
+fn approx_bytes(s: &Structure) -> usize {
+    s.positions.len() * 16 + s.tile_entities.len() * 256
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Document {
     pub fn load(path: &Path, packs: Option<&ResourcePacks>, resources: u64, job: &JobHandle) -> Result<Self, String> {
@@ -98,23 +112,41 @@ impl Document {
         let structure = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
         drop(lit);
         job.set_progress(0.6);
-        let view = DocView::build(Arc::new(structure), packs, resources)?;
+        if job.is_cancelled() {
+            return Err("chargement annulé".into());
+        }
+        let structure = Arc::new(structure);
+        let view = DocView::build(structure.clone(), packs, resources)?;
         job.set_progress(1.0);
         Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            saved: structure,
             path: path.to_owned(),
             regions,
             view,
             preview: None,
             load_time: t.elapsed(),
             revision: 0,
-            dirty: false,
-            undo: Vec::new(),
+            undo: VecDeque::new(),
             redo: Vec::new(),
         })
     }
 
     pub fn structure(&self) -> &Arc<Structure> {
         &self.view.structure
+    }
+
+    /// The content differs from the file on disk (undoing back to it makes
+    /// the document clean again).
+    pub fn is_dirty(&self) -> bool {
+        !Arc::ptr_eq(&self.saved, self.structure())
+    }
+
+    /// `structure` was written to `path`: it is the file's content now. If
+    /// the document changed while it was written, it stays dirty.
+    pub fn mark_saved(&mut self, path: PathBuf, structure: Arc<Structure>) {
+        self.path = path;
+        self.saved = structure;
     }
 
     /// What the viewport shows: the preview if any, else the document.
@@ -137,9 +169,12 @@ impl Document {
 
     /// Record the current content under `label` and switch to `view`.
     pub fn commit(&mut self, label: impl Into<String>, view: DocView) {
-        self.undo.push(Snapshot { label: label.into(), structure: self.view.structure.clone() });
-        if self.undo.len() > MAX_HISTORY {
-            self.undo.remove(0);
+        self.undo.push_back(Snapshot { label: label.into(), structure: self.view.structure.clone() });
+        let mut bytes: usize = self.undo.iter().map(|s| approx_bytes(&s.structure)).sum();
+        while self.undo.len() > 1 && (self.undo.len() > MAX_HISTORY || bytes > MAX_HISTORY_BYTES) {
+            if let Some(old) = self.undo.pop_front() {
+                bytes -= approx_bytes(&old.structure);
+            }
         }
         self.redo.clear();
         self.set_view(view);
@@ -149,11 +184,10 @@ impl Document {
         self.view = view;
         self.preview = None;
         self.revision += 1;
-        self.dirty = true;
     }
 
     pub fn undo_label(&self) -> Option<&str> {
-        self.undo.last().map(|s| s.label.as_str())
+        self.undo.back().map(|s| s.label.as_str())
     }
 
     pub fn redo_label(&self) -> Option<&str> {
@@ -167,7 +201,7 @@ impl Document {
 
     /// Structure to restore for undo (the caller rebuilds the view, then calls `finish_undo`).
     pub fn undo_target(&self) -> Option<Arc<Structure>> {
-        self.undo.last().map(|s| s.structure.clone())
+        self.undo.back().map(|s| s.structure.clone())
     }
 
     pub fn redo_target(&self) -> Option<Arc<Structure>> {
@@ -175,7 +209,7 @@ impl Document {
     }
 
     pub fn finish_undo(&mut self, view: DocView) {
-        if let Some(s) = self.undo.pop() {
+        if let Some(s) = self.undo.pop_back() {
             self.redo.push(Snapshot { label: s.label, structure: self.view.structure.clone() });
             self.set_view(view);
         }
@@ -183,10 +217,31 @@ impl Document {
 
     pub fn finish_redo(&mut self, view: DocView) {
         if let Some(s) = self.redo.pop() {
-            self.undo.push(Snapshot { label: s.label, structure: self.view.structure.clone() });
+            self.undo.push_back(Snapshot { label: s.label, structure: self.view.structure.clone() });
             self.set_view(view);
         }
     }
+}
+
+/// `path` with the `.litematic` extension when it has none.
+pub fn with_litematic_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_none() { path.with_extension("litematic") } else { path }
+}
+
+/// Write `structure` as a .litematic laid out like its source regions
+/// (named `names`), stamping the modification time when `touch` is set.
+/// Returns the path actually written.
+pub fn write_litematic(structure: &Structure, names: &[String], path: PathBuf, touch: bool) -> Result<PathBuf, String> {
+    let path = with_litematic_extension(path);
+    let regions = structure.source_output_regions(names);
+    let mut meta = structure.metadata.clone();
+    if touch {
+        meta.time_modified =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    }
+    let lit = structure.to_litematic(&regions, meta).map_err(|e| e.to_string())?;
+    lit.write(&path).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 /// Minecraft version for a data version (nearest known release at or below it).
@@ -194,20 +249,26 @@ pub fn minecraft_version(data_version: i32) -> Option<&'static str> {
     const VERSIONS: &[(i32, &str)] = &[
         (2230, "1.15.2"),
         (2586, "1.16.5"),
+        (2724, "1.17"),
         (2730, "1.17.1"),
         (2860, "1.18"),
         (2865, "1.18.1"),
         (2975, "1.18.2"),
         (3105, "1.19"),
+        (3117, "1.19.1"),
         (3120, "1.19.2"),
         (3218, "1.19.3"),
         (3337, "1.19.4"),
+        (3463, "1.20"),
         (3465, "1.20.1"),
         (3578, "1.20.2"),
+        (3698, "1.20.3"),
         (3700, "1.20.4"),
+        (3837, "1.20.5"),
         (3839, "1.20.6"),
         (3953, "1.21"),
         (3955, "1.21.1"),
+        (4080, "1.21.2"),
         (4082, "1.21.3"),
         (4189, "1.21.4"),
         (4325, "1.21.5"),
@@ -230,5 +291,8 @@ mod tests {
         assert_eq!(minecraft_version(3218), Some("1.19.3"));
         assert_eq!(minecraft_version(3219), Some("1.19.3"));
         assert_eq!(minecraft_version(100), None);
+        assert_eq!(minecraft_version(3463), Some("1.20"));
+        assert_eq!(minecraft_version(3837), Some("1.20.5"));
+        assert_eq!(minecraft_version(4080), Some("1.21.2"));
     }
 }

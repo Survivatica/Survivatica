@@ -4,7 +4,7 @@
 
 use litestudio_materials::BlockCatalog;
 
-use crate::class::{Class, name};
+use crate::class::{Class, vanilla_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Variant {
@@ -72,9 +72,10 @@ impl Variant {
 }
 
 /// Base block of `id` for one variant, if it exists with the same form.
+/// Only vanilla blocks have one (`mymod:cracked_stone_bricks` is not folded).
 pub fn base_of(id: &str, variant: Variant) -> Option<String> {
     let catalog = BlockCatalog::embedded();
-    let rest = name(id).strip_prefix(variant.prefix())?;
+    let rest = vanilla_name(id)?.strip_prefix(variant.prefix())?;
     let candidates = [rest.to_owned(), format!("{rest}_block")];
     let base = candidates.into_iter().find(|n| catalog.get(n).is_some())?;
     let base = format!("minecraft:{base}");
@@ -114,6 +115,8 @@ mod tests {
         assert_eq!(b("minecraft:polished_blackstone_bricks", Variant::Polished), None);
         assert_eq!(b("minecraft:chiseled_bookshelf", Variant::Chiseled), None, "functional");
         assert_eq!(b("minecraft:stone", Variant::Cracked), None);
+        assert_eq!(b("mymod:cracked_stone_bricks", Variant::Cracked), None, "modded");
+        assert_eq!(fold("mymod:stripped_oak_log", &Variant::ALL), None);
     }
 
     #[test]

@@ -58,7 +58,8 @@ impl Ctx<'_> {
         if slots > u64::from(self.params.capacity) {
             return false;
         }
-        self.params.max_span.is_none_or(|ms| dims.x <= ms as i32 && dims.z <= ms as i32)
+        let within = |d: i32, ms: u32| u32::try_from(d).is_ok_and(|d| d <= ms);
+        self.params.max_span.is_none_or(|ms| within(dims.x, ms) && within(dims.z, ms))
     }
 
     fn leaf(&self, bounds: BlockBox, idx: Vec<u32>) -> Leaf {
@@ -94,6 +95,15 @@ impl Ctx<'_> {
             let dims = leaf.content.map_or(IVec3::ZERO, |c| c.size());
             let cut = if self.fits(leaf.slots, dims) { None } else { self.best_cut(&leaf, fill) };
             match cut {
+                None if leaf.slots > u64::from(self.params.capacity) => {
+                    // Only a single block cannot be cut further.
+                    let at = leaf.content.map_or(bounds.min, |c| c.min);
+                    return Err(SplitError::BlockOverCapacity {
+                        at,
+                        slots: leaf.slots,
+                        capacity: self.params.capacity,
+                    });
+                }
                 None => {
                     self.done_blocks.fetch_add(leaf.idx.len() as u64, Ordering::Relaxed);
                     leaves.push(leaf);

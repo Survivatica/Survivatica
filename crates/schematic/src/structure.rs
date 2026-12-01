@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{DVec3, IVec3};
 use litestudio_nbt::{Compound, CompoundExt, List, Tag, tag_id};
@@ -15,8 +15,10 @@ pub struct Placed<T> {
 /// All non-air blocks of a schematic, in schematic coordinates, stored as a
 /// structure of arrays: `positions[i]` holds `palette[states[i]]`.
 ///
-/// This is the representation shared by the splitter and the viewer. Memory is
-/// 16 bytes per block regardless of how much air the source regions contain.
+/// This is the representation shared by the splitter and the viewer. Once
+/// built it holds 16 bytes per non-air block, however much air the source
+/// regions contain (loading a [`Litematic`] still needs a palette index per
+/// voxel, air included, while it is in memory).
 #[derive(Debug, Clone)]
 pub struct Structure {
     /// Global palette; index 0 is always air and never referenced by `states`.
@@ -66,9 +68,10 @@ impl Structure {
     pub fn from_litematic(lit: &Litematic) -> Result<Self> {
         let mut palette = vec![BlockState::air()];
         let mut index_of: HashMap<BlockState, u32> = HashMap::from([(BlockState::air(), 0)]);
-        let total: usize = lit.regions.iter().map(Region::volume).sum();
-        let mut positions = Vec::with_capacity(total / 2);
-        let mut states = Vec::with_capacity(total / 2);
+        // Upper bound on the blocks kept: overlapping regions are merged later.
+        let total: usize = lit.regions.iter().map(Region::non_air_count).sum();
+        let mut positions = Vec::with_capacity(total);
+        let mut states = Vec::with_capacity(total);
         let mut s = Self {
             palette: Vec::new(),
             positions: Vec::new(),
@@ -101,6 +104,9 @@ impl Structure {
                 .collect();
             let min = region.min_corner();
             let d = region.dims();
+            if region.blocks.len() != d.x as usize * d.y as usize * d.z as usize {
+                return Err(Error::Format(format!("region `{}`: block array does not match its size", region.name)));
+            }
             let mut i = 0usize;
             for y in 0..d.y as i32 {
                 for z in 0..d.z as i32 {
@@ -116,13 +122,13 @@ impl Structure {
             }
             s.source_boxes.push(region.bounds());
             for te in &region.tile_entities {
-                s.tile_entities.push(Placed { pos: min + int_xyz(te)?, data: te.clone() });
+                s.tile_entities.push(Placed { pos: placed_pos(te, min)?, data: te.clone() });
             }
             for t in &region.block_ticks {
-                s.block_ticks.push(Placed { pos: min + int_xyz(t)?, data: t.clone() });
+                s.block_ticks.push(Placed { pos: placed_pos(t, min)?, data: t.clone() });
             }
             for t in &region.fluid_ticks {
-                s.fluid_ticks.push(Placed { pos: min + int_xyz(t)?, data: t.clone() });
+                s.fluid_ticks.push(Placed { pos: placed_pos(t, min)?, data: t.clone() });
             }
             for e in &region.entities {
                 s.entities.push(Placed { pos: region.position.as_dvec3() + entity_pos(e)?, data: e.clone() });
@@ -136,8 +142,12 @@ impl Structure {
     }
 
     /// Litematica allows overlapping regions: identical duplicates are merged,
-    /// different non-air blocks at one position are an error.
+    /// different non-air blocks at one position are an error. Tile entities
+    /// and scheduled ticks are kept once per position (the first one read).
     fn resolve_overlaps(&mut self) -> Result<()> {
+        dedupe_by_pos(&mut self.tile_entities);
+        dedupe_by_pos(&mut self.block_ticks);
+        dedupe_by_pos(&mut self.fluid_ticks);
         if self.source_boxes.len() < 2 {
             return Ok(());
         }
@@ -264,14 +274,34 @@ impl Structure {
     }
 }
 
-/// Sortable key for a block position (coordinates within ±2^20).
+/// Block coordinates of a loaded schematic lie in `-COORD_LIMIT..COORD_LIMIT`
+/// on every axis: [`pos_key`] (and its copies in the compare and split crates)
+/// packs each coordinate into 21 bits. Reading a file outside that range fails.
+pub const COORD_LIMIT: i32 = 1 << 20;
+
+/// Sortable key for a block position. Only injective for coordinates in
+/// `-COORD_LIMIT..COORD_LIMIT` (21 bits per axis), see [`COORD_LIMIT`].
 pub(crate) fn pos_key(p: IVec3) -> u64 {
     let o = |v: i32| (v as i64 + (1 << 20)) as u64 & 0x1F_FFFF;
     (o(p.x) << 42) | (o(p.y) << 21) | o(p.z)
 }
 
-fn int_xyz(c: &Compound) -> Result<IVec3> {
-    Ok(IVec3::new(c.int("x")? as i32, c.int("y")? as i32, c.int("z")? as i32))
+/// Keep the first item at each position.
+fn dedupe_by_pos(items: &mut Vec<Placed<IVec3>>) {
+    let mut seen = HashSet::with_capacity(items.len());
+    items.retain(|t| seen.insert(t.pos));
+}
+
+/// Absolute position of a tile entity or tick whose `x`/`y`/`z` are relative
+/// to `min`; it must stay within [`COORD_LIMIT`].
+fn placed_pos(c: &Compound, min: IVec3) -> Result<IVec3> {
+    let axis = |key: &str, origin: i32| -> Result<i32> {
+        let v = c.int(key)?.checked_add(i64::from(origin));
+        v.filter(|v| (-i64::from(COORD_LIMIT)..i64::from(COORD_LIMIT)).contains(v)).map(|v| v as i32).ok_or_else(|| {
+            Error::Format(format!("tile entity or tick: {key} is beyond the supported coordinates (±{COORD_LIMIT})"))
+        })
+    };
+    Ok(IVec3::new(axis("x", min.x)?, axis("y", min.y)?, axis("z", min.z)?))
 }
 
 fn with_int_xyz(p: &Placed<IVec3>, min: IVec3) -> Compound {

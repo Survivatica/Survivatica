@@ -9,6 +9,23 @@ use zip::ZipArchive;
 
 use crate::{AssetError, Result};
 
+/// Files larger than this are treated as missing (no texture, model or
+/// blockstate comes near; a hostile zip could claim gigabytes).
+pub const MAX_ENTRY: u64 = 64 << 20;
+/// Initial buffer for a read, whatever size the source declares.
+const MAX_PREALLOC: u64 = 16 << 20;
+
+/// Read at most `MAX_ENTRY` bytes from `r`; None (logged) if there are more.
+fn read_capped(r: impl Read, declared: u64, path: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(declared.min(MAX_PREALLOC) as usize);
+    r.take(MAX_ENTRY + 1).read_to_end(&mut out).ok()?;
+    if out.len() as u64 > MAX_ENTRY {
+        log::warn!("{path} is larger than {} MiB, ignored", MAX_ENTRY >> 20);
+        return None;
+    }
+    Some(out)
+}
+
 enum Source {
     Zip { path: PathBuf, archive: Mutex<ZipArchive<Cursor<Vec<u8>>>> },
     Dir(PathBuf),
@@ -56,12 +73,24 @@ impl ResourcePacks {
             let root = if path.join("assets").is_dir() { path.join("assets") } else { path.to_owned() };
             let mut stack = vec![root.clone()];
             while let Some(dir) = stack.pop() {
-                let entries = std::fs::read_dir(&dir).map_err(|e| AssetError::io(&dir, e))?;
+                let entries = match std::fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(e) if dir == root => return Err(AssetError::io(&dir, e)),
+                    Err(e) => {
+                        log::warn!("skipping unreadable folder {}: {e}", dir.display());
+                        continue;
+                    }
+                };
                 for entry in entries.flatten() {
                     let p = entry.path();
-                    if p.is_dir() {
+                    // `DirEntry::file_type` does not follow symlinks: never
+                    // descend into a linked folder (loops, escaping the pack),
+                    // but a linked file is read like any other.
+                    let Ok(ft) = entry.file_type() else { continue };
+                    let is_file = ft.is_file() || (ft.is_symlink() && p.metadata().is_ok_and(|m| m.is_file()));
+                    if ft.is_dir() {
                         stack.push(p);
-                    } else if let Ok(rel) = p.strip_prefix(&root) {
+                    } else if is_file && let Ok(rel) = p.strip_prefix(&root) {
                         let key = rel.to_string_lossy().replace('\\', "/");
                         self.index.insert(key, Entry { source, index: 0 });
                     }
@@ -120,16 +149,20 @@ impl ResourcePacks {
     }
 
     /// Raw bytes of a file below `assets/` (e.g. `minecraft/blockstates/stone.json`).
+    /// Files over `MAX_ENTRY` bytes are treated as missing.
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         let entry = *self.index.get(path)?;
         match &self.sources[entry.source as usize] {
-            Source::Dir(root) => std::fs::read(root.join(path)).ok(),
+            Source::Dir(root) => {
+                let file = std::fs::File::open(root.join(path)).ok()?;
+                let declared = file.metadata().map_or(0, |m| m.len());
+                read_capped(file, declared, path)
+            }
             Source::Zip { archive, .. } => {
                 let mut archive = archive.lock().unwrap_or_else(|e| e.into_inner());
-                let mut file = archive.by_index(entry.index as usize).ok()?;
-                let mut out = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut out).ok()?;
-                Some(out)
+                let file = archive.by_index(entry.index as usize).ok()?;
+                let declared = file.size();
+                read_capped(file, declared, path)
             }
         }
     }
@@ -203,5 +236,36 @@ mod tests {
         assert_eq!(p.read("minecraft/a.txt").unwrap(), b"one");
         assert!(p.read("minecraft/missing").is_none());
         assert_eq!(p.list("minecraft/").count(), 2);
+    }
+
+    #[test]
+    fn oversized_entries_are_missing() {
+        use std::io::Read;
+        let small = vec![7u8; 1000];
+        assert_eq!(super::read_capped(&small[..], u64::MAX, "x").as_deref(), Some(&small[..]));
+        // A declared size of exabytes does not preallocate it.
+        assert_eq!(super::read_capped(&b""[..], u64::MAX, "x"), Some(vec![]));
+        let big = std::io::repeat(0).take(super::MAX_ENTRY + 1);
+        assert!(super::read_capped(big, 0, "x").is_none());
+        let exact = std::io::repeat(0).take(super::MAX_ENTRY);
+        assert_eq!(super::read_capped(exact, 0, "x").map(|v| v.len() as u64), Some(super::MAX_ENTRY));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directories_skip_linked_folders() {
+        let dir = std::env::temp_dir().join(format!("litestudio-packs-dir-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let tex = dir.join("assets/minecraft/textures");
+        std::fs::create_dir_all(&tex).unwrap();
+        std::fs::write(tex.join("a.png"), b"a").unwrap();
+        // A link back to the root would loop forever if followed.
+        std::os::unix::fs::symlink(&dir, tex.join("loop")).unwrap();
+        std::os::unix::fs::symlink(tex.join("a.png"), tex.join("b.png")).unwrap();
+        let p = super::ResourcePacks::open(std::slice::from_ref(&dir)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let mut files: Vec<_> = p.list("").collect();
+        files.sort_unstable();
+        assert_eq!(files, ["minecraft/textures/a.png", "minecraft/textures/b.png"]);
     }
 }
