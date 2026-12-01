@@ -347,6 +347,13 @@ impl LitestudioApp {
                         if doc.preview.take().is_some() {
                             self.viewport.attach(ctx, &self.gpu, doc.shown(), false);
                         }
+                        // The blocks must be seen wherever they are: drop the view
+                        // filters (shown regions, isolated blocks, layer).
+                        if self.filters != ViewFilters::default() {
+                            self.filters = ViewFilters::default();
+                            self.notifications
+                                .push(Level::Info, "Filtres de vue retirés pour montrer tous les blocs cherchés");
+                        }
                         let structure = doc.structure().clone();
                         self.locator = Some(Locator::new(ctx, request, structure, doc.revision));
                         self.page = Page::Inspect;
@@ -441,17 +448,12 @@ impl LitestudioApp {
     fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
-            ui.label(theme::icon(icons::CUBE_FOCUS, 26.0).color(color::ACCENT)).on_hover_text("Litestudio");
+            ui.add(egui::Image::new(&self.resources.logo).fit_to_exact_size(Vec2::splat(36.0)))
+                .on_hover_text(crate::branding::NAME);
             ui.add_space(14.0);
             let has_doc = self.doc.is_some();
-            for (page, glyph) in [
-                (Page::Home, icons::HOUSE),
-                (Page::Inspect, icons::CUBE),
-                (Page::Prune, icons::BROOM),
-                (Page::Replace, icons::SWAP),
-                (Page::Progress, icons::FLAG_CHECKERED),
-                (Page::Split, icons::SCISSORS),
-            ] {
+            for page in [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split] {
+                let glyph = page.icon();
                 let enabled = page == Page::Home || has_doc;
                 let selected = self.page == page && enabled;
                 let r = ui
@@ -492,7 +494,7 @@ impl LitestudioApp {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Litestudio").strong().size(15.0));
+                    ui.label(RichText::new(crate::branding::NAME).strong().size(15.0));
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -812,7 +814,10 @@ impl eframe::App for LitestudioApp {
                 .size_range(320.0..=620.0)
                 .frame(egui::Frame::new().fill(color::PANEL).inner_margin(egui::Margin::same(14)))
                 .show(ui, |ui| {
-                    ui.heading(page.title());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(page.icon(), 22.0).color(color::ACCENT));
+                        ui.heading(page.title());
+                    });
                     ui.add_space(6.0);
                     match page {
                         Page::Inspect => self.inspect.panel(ui, &mut cx),
@@ -965,6 +970,11 @@ impl LitestudioApp {
 
     pub fn replace_page_for_test(&mut self) -> &mut ReplacePage {
         &mut self.replace
+    }
+
+    /// Captures without the toasts over the 3D view.
+    pub fn clear_toasts_for_test(&mut self) {
+        self.notifications = Notifications::default();
     }
 
     pub fn prune_tool_for_test(&mut self) -> &mut PruneTool {

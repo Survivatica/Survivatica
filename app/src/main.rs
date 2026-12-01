@@ -1,9 +1,10 @@
 // No console window behind the app on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-//! Litestudio: view and prepare Litematica schematics for survival builds.
+//! Survivatica: view and prepare Litematica schematics for survival builds.
 
 mod app;
+mod branding;
 mod dialogs;
 mod document;
 mod icons;
@@ -25,10 +26,12 @@ use eframe::egui_wgpu::{self, WgpuSetup, WgpuSetupCreateNew, wgpu};
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,litestudio=info")).init();
+    branding::migrate_storage();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Litestudio")
-            .with_app_id("litestudio")
+            .with_title(branding::NAME)
+            .with_app_id(branding::APP_ID)
+            .with_icon(branding::window_icon())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([980.0, 620.0])
             .with_drag_and_drop(true),
@@ -36,7 +39,7 @@ fn main() -> eframe::Result {
         wgpu_options: wgpu_options(),
         ..Default::default()
     };
-    eframe::run_native("Litestudio", options, Box::new(|cc| Ok(Box::new(app::LitestudioApp::new(cc)?))))
+    eframe::run_native(branding::NAME, options, Box::new(|cc| Ok(Box::new(app::LitestudioApp::new(cc)?))))
 }
 
 /// Request the limits the renderer benefits from (texture array layers).

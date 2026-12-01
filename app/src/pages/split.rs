@@ -354,11 +354,11 @@ impl SplitTool {
             });
         });
         ui.add_space(8.0);
-        theme::section_title(ui, icons::SQUARES_FOUR, "Forme des régions");
+        theme::section_title(ui, icons::BOUNDING_BOX, "Forme des régions");
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(!self.floors, "Secteurs, à pied")
+                    .selectable_label(!self.floors, format!("{}  Secteurs, à pied", icons::FOOTPRINTS))
                     .on_hover_text(
                         "Chaque région est un morceau de la carte, du sol jusqu'en haut : tout est accessible à pied \
                          pendant la construction (recommandé).",
@@ -368,7 +368,7 @@ impl SplitTool {
                     self.floors = false;
                 }
                 if ui
-                    .selectable_label(self.floors, "Étages")
+                    .selectable_label(self.floors, format!("{}  Étages", icons::STACK_SIMPLE))
                     .on_hover_text("Chaque région est une couche horizontale, qui peut couvrir toute la carte.")
                     .clicked()
                 {
@@ -487,51 +487,68 @@ impl SplitTool {
                 .stroke(egui::Stroke::new(1.0, if selected { color::ACCENT } else { color::BORDER }))
                 .corner_radius(8)
                 .inner_margin(egui::Margin { left: 6, right: 10, top: 4, bottom: 5 });
-            let resp = frame
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let mut on = selected;
-                        if ui.checkbox(&mut on, "").on_hover_text("Ajouter à / retirer de l'affichage").changed() {
-                            checked = Some(i);
-                        }
-                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 5.0, egui::Color32::from(region_color(i)));
-                        ui.label(RichText::new(&reg.name).strong().monospace().size(12.5));
-                        let d = reg.bounds.size();
-                        ui.label(RichText::new(format!("{}×{}×{}", d.x, d.y, d.z)).color(color::TEXT_DIM).size(11.5));
-                        if !reg.islands.is_empty() {
-                            ui.label(theme::icon(icons::WARNING, 13.0).color(color::WARNING)).on_hover_text(format!(
-                                "{} îlot{} flottant{} : échafaudage nécessaire",
-                                reg.islands.len(),
-                                if reg.islands.len() > 1 { "s" } else { "" },
-                                if reg.islands.len() > 1 { "s" } else { "" }
-                            ));
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let mut row_click = false;
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let mut on = selected;
+                    if ui.checkbox(&mut on, "").on_hover_text("Ajouter à / retirer de l'affichage").changed() {
+                        checked = Some(i);
+                    }
+                    // The rest of the row is one click target, laid out under
+                    // its own response so it never covers the checkbox.
+                    let rest = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 5.0, egui::Color32::from(region_color(i)));
+                            ui.label(RichText::new(&reg.name).strong().monospace().size(12.5));
+                            let d = reg.bounds.size();
                             ui.label(
-                                RichText::new(format!(
-                                    "{} / {}",
-                                    format_count(u64::from(reg.slots)),
-                                    format_count(u64::from(r.capacity))
-                                ))
-                                .monospace()
-                                .size(11.5),
+                                RichText::new(format!("{}×{}×{}", d.x, d.y, d.z)).color(color::TEXT_DIM).size(11.5),
                             );
+                            if !reg.islands.is_empty() {
+                                ui.label(theme::icon(icons::WARNING, 13.0).color(color::WARNING)).on_hover_text(
+                                    format!(
+                                        "{} îlot{} flottant{} : échafaudage nécessaire",
+                                        reg.islands.len(),
+                                        if reg.islands.len() > 1 { "s" } else { "" },
+                                        if reg.islands.len() > 1 { "s" } else { "" }
+                                    ),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {}",
+                                        format_count(u64::from(reg.slots)),
+                                        format_count(u64::from(r.capacity))
+                                    ))
+                                    .monospace()
+                                    .size(11.5),
+                                );
+                            });
                         });
                     });
+                    row_click = rest
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(format!(
+                            "{} blocs · clic : n'afficher que cette région",
+                            format_count(reg.blocks.len() as u64)
+                        ))
+                        .clicked();
+                });
+                {
                     let ratio = reg.slots as f32 / r.capacity as f32;
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), Sense::hover());
                     ui.painter().rect_filled(rect, 1.5, color::BORDER);
                     let mut fill = rect;
                     fill.set_width(rect.width() * ratio.clamp(0.0, 1.0));
                     ui.painter().rect_filled(fill, 1.5, theme::usage_color(ratio));
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{} blocs", format_count(reg.blocks.len() as u64)));
-            if resp.clicked() && checked.is_none() {
+                }
+            });
+            if row_click && checked.is_none() {
                 solo = Some(i);
             }
             ui.add_space(2.0);

@@ -273,7 +273,7 @@ impl ProgressTool {
 
             // 3. Result
             ui.add_space(10.0);
-            theme::section_title(ui, icons::CHART_LINE_UP, "3. Avancement");
+            theme::section_title(ui, icons::FLAG_CHECKERED, "3. Avancement");
             theme::card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Comparer");
@@ -419,7 +419,7 @@ fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform:
             Mirror::Z => "miroir Z",
         };
         theme::chip(ui, icons::ARROWS_CLOCKWISE, &format!("rotation {rotation}"), false);
-        theme::chip(ui, icons::SWAP, mirror, false);
+        theme::chip(ui, icons::FLIP_HORIZONTAL, mirror, false);
         theme::chip(ui, icons::MAP_PIN, &format!("décalage {} {} {}", t.offset.x, t.offset.y, t.offset.z), false);
     });
     if !rivals.is_empty() {

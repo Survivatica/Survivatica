@@ -116,7 +116,7 @@ pub struct ReplacePage {
     tab: Tab,
     by_target: bool,
     search: String,
-    filter: Option<results::RuleFilter>,
+    view: results::View,
     /// Families whose unused materials are listed too.
     show_all_materials: BTreeSet<litestudio_substitute::FamilyId>,
     picker: Option<Picker>,
@@ -135,7 +135,7 @@ impl Default for ReplacePage {
             tab: Tab::Changes,
             by_target: false,
             search: String::new(),
-            filter: None,
+            view: results::View::All,
             show_all_materials: BTreeSet::new(),
             picker: None,
             events: Vec::new(),
@@ -290,7 +290,7 @@ impl ReplacePage {
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 430.0).max(260.0));
                 ui.horizontal(|ui| {
-                    ui.label(theme::icon(icons::MAGIC_WAND, 24.0).color(color::ACCENT));
+                    ui.label(theme::icon(super::Page::Replace.icon(), 24.0).color(color::ACCENT));
                     ui.label(RichText::new("Remplacer et simplifier").size(22.0).strong().color(color::TEXT_STRONG));
                 });
                 ui.label(
@@ -354,7 +354,7 @@ impl ReplacePage {
         ui.horizontal(|ui| {
             let removed = before.saturating_sub(after);
             let pct = if before > 0 { removed as f32 / before as f32 * 100.0 } else { 0.0 };
-            kpi(ui, icons::SQUARES_FOUR, "Types de blocs à farmer", |ui| {
+            kpi(ui, icons::CUBE, "Types de blocs à farmer", |ui| {
                 ui.label(RichText::new(before.to_string()).size(22.0).color(color::TEXT_DIM));
                 ui.label(theme::icon(icons::ARROW_RIGHT, 16.0).color(color::TEXT_FAINT));
                 ui.label(RichText::new(after.to_string()).size(22.0).strong().color(color::TEXT_STRONG));

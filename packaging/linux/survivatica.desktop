@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Survivatica
+GenericName=Litematica schematic studio
+Comment=Prépare tes schematics Litematica pour la survie
+Exec=survivatica %f
+Icon=survivatica
+Terminal=false
+Categories=Graphics;3DGraphics;Game;
+MimeType=application/x-litematic;
+StartupWMClass=survivatica

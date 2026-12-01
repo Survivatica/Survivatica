@@ -24,6 +24,8 @@ fn workspace() -> PathBuf {
 fn save(harness: &mut Harness<'_, LitestudioApp>, name: &str) {
     let dir = workspace().join("target/ui-snapshots");
     std::fs::create_dir_all(&dir).unwrap();
+    harness.state_mut().clear_toasts_for_test();
+    harness.run_steps(1);
     let image = harness.render().expect("render");
     let path = dir.join(format!("{name}.png"));
     image.save(&path).unwrap();

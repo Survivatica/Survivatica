@@ -38,6 +38,8 @@ pub struct Resources {
     versions_job: Option<Job<Vec<String>>>,
     pub download: Option<Job<PathBuf>>,
     pub icons: IconCache,
+    /// Survivatica's logo.
+    pub logo: egui::TextureHandle,
 }
 
 /// What happened while polling, for the shell to react to.
@@ -62,6 +64,7 @@ impl Resources {
             versions_job: None,
             download: None,
             icons: IconCache::new(ctx),
+            logo: crate::branding::logo_texture(ctx),
         };
         if !sources.is_empty() {
             r.load(ctx, sources);

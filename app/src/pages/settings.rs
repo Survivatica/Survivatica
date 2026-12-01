@@ -84,7 +84,7 @@ impl SettingsWindow {
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "Litestudio n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
+                    "Survivatica n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
                      depuis ton installation de Minecraft ou téléchargés depuis les serveurs officiels.",
                 )
                 .color(color::TEXT_DIM)

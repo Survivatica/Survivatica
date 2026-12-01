@@ -237,59 +237,72 @@ impl InspectTool {
             for t in types.iter().filter(|t| needle.is_empty() || t.id.contains(&needle)) {
                 let on = cx.filters.shows_block_type(&t.id);
                 let state = s.palette[t.sample as usize].clone();
-                let row = ui
-                    .horizontal(|ui| {
-                        ui.set_min_height(24.0);
-                        let icon = cx.resources.icons.get(&IconKey::Block(state.clone()));
-                        theme::block_icon(ui, icon.as_ref(), view.palette.baked.get(t.sample).color, 20.0);
-                        let name = RichText::new(short(&t.id)).size(13.0);
-                        ui.label(if on { name.color(color::ACCENT).strong() } else { name });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let hovered = ui.rect_contains_pointer(ui.max_rect().expand2(egui::vec2(400.0, 0.0)));
-                            if hovered || on {
-                                let trash = ui
-                                    .add_enabled(
-                                        !previewing && !cx.busy,
-                                        egui::Button::new(theme::icon(icons::TRASH, 13.0).color(color::ERROR))
-                                            .small()
-                                            .frame(false),
-                                    )
-                                    .on_hover_text(format!(
-                                        "Supprimer les {} blocs {} (annulable)",
-                                        format_count(t.count),
-                                        short(&t.id)
-                                    ))
-                                    .on_disabled_hover_text("Ferme l'aperçu d'abord");
-                                if trash.clicked() {
-                                    delete = Some(t.id.clone());
-                                }
-                                let eye = ui
-                                    .add(
-                                        egui::Button::new(theme::icon(icons::EYE, 13.0).color(if on {
-                                            color::ACCENT
-                                        } else {
-                                            color::TEXT_DIM
-                                        }))
+                let mut row_click = false;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(24.0);
+                    // Icon and name: the click target, apart from the buttons.
+                    let name_area = ui.available_width() - 150.0;
+                    let target = ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+                        ui.set_min_width(name_area.max(80.0));
+                        ui.horizontal(|ui| {
+                            let icon = cx.resources.icons.get(&IconKey::Block(state.clone()));
+                            theme::block_icon(ui, icon.as_ref(), view.palette.baked.get(t.sample).color, 20.0);
+                            let name = RichText::new(short(&t.id)).size(13.0);
+                            ui.label(if on { name.color(color::ACCENT).strong() } else { name });
+                        });
+                    });
+                    row_click = target
+                        .response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if on {
+                            "Ne plus l'afficher seul"
+                        } else {
+                            "N'afficher que ce type (plusieurs possibles)"
+                        })
+                        .clicked();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let hovered = ui.rect_contains_pointer(ui.max_rect().expand2(egui::vec2(600.0, 0.0)));
+                        if hovered || on {
+                            let trash = ui
+                                .add_enabled(
+                                    !previewing && !cx.busy,
+                                    egui::Button::new(theme::icon(icons::TRASH, 13.0).color(color::ERROR))
                                         .small()
                                         .frame(false),
-                                    )
-                                    .on_hover_text(if on {
-                                        "Ne plus l'afficher seul"
-                                    } else {
-                                        "N'afficher que ce type (plusieurs possibles)"
-                                    });
-                                if eye.clicked() {
-                                    toggle = Some(t.id.clone());
-                                }
+                                )
+                                .on_hover_text(format!(
+                                    "Supprimer les {} blocs {} (annulable)",
+                                    format_count(t.count),
+                                    short(&t.id)
+                                ))
+                                .on_disabled_hover_text("Ferme l'aperçu d'abord");
+                            if trash.clicked() {
+                                delete = Some(t.id.clone());
                             }
-                            ui.label(RichText::new(format_count(t.count)).color(color::TEXT_DIM).size(12.5))
-                                .on_hover_text(format!("{:.1} % des blocs", t.count as f32 / total * 100.0));
-                        });
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if row.clicked() {
+                            let eye = ui
+                                .add(
+                                    egui::Button::new(theme::icon(icons::EYE, 13.0).color(if on {
+                                        color::ACCENT
+                                    } else {
+                                        color::TEXT_DIM
+                                    }))
+                                    .small()
+                                    .frame(false),
+                                )
+                                .on_hover_text(if on {
+                                    "Ne plus l'afficher seul"
+                                } else {
+                                    "N'afficher que ce type (plusieurs possibles)"
+                                });
+                            if eye.clicked() {
+                                toggle = Some(t.id.clone());
+                            }
+                        }
+                        ui.label(RichText::new(format_count(t.count)).color(color::TEXT_DIM).size(12.5))
+                            .on_hover_text(format!("{:.1} % des blocs", t.count as f32 / total * 100.0));
+                    });
+                });
+                if row_click {
                     toggle = Some(t.id.clone());
                 }
             }

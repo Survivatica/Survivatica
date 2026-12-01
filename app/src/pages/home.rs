@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align, Layout, RichText, Sense, Vec2};
 
-use super::{Action, PageContext};
+use super::{Action, Page, PageContext};
 use crate::icons;
 use crate::theme::{self, color};
 
@@ -12,9 +12,9 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
         let width = ui.available_width().min(860.0);
         ui.vertical_centered(|ui| {
             ui.set_max_width(width);
-            ui.label(theme::icon(icons::CUBE_FOCUS, 56.0).color(color::ACCENT));
+            ui.add(egui::Image::new(&cx.resources.logo).fit_to_exact_size(Vec2::splat(96.0)));
             ui.add_space(8.0);
-            ui.label(RichText::new("Litestudio").size(34.0).strong());
+            ui.label(RichText::new(crate::branding::NAME).size(34.0).strong());
             ui.label(
                 RichText::new("Visualise et prépare tes schematics Litematica pour la survie")
                     .size(16.0)
@@ -129,27 +129,27 @@ fn features(ui: &mut egui::Ui) {
     theme::section_title(ui, icons::LIGHTNING, "Étapes, dans l'ordre du rail");
     let steps: [(&str, &str, &str); 6] = [
         (
-            icons::CUBE,
+            Page::Inspect.icon(),
             "1. Inspecter",
             "La construction en 3D avec les vraies textures, les blocs utilisés par type. Clic molette sur un bloc : n'afficher que ce type.",
         ),
         (
-            icons::BROOM,
+            Page::Prune.icon(),
             "2. Nettoyer",
             "Retirer ce que personne ne verra (terrain enfoui, grottes sombres), tout ce qui est sous ou au-dessus d'une hauteur, ou des types entiers (toute l'eau…).",
         ),
         (
-            icons::SWAP,
+            Page::Replace.icon(),
             "3. Remplacer",
             "Moins de types de blocs à farmer : variantes, familles, blocs rares, en gardant formes et orientations.",
         ),
         (
-            icons::FLAG_CHECKERED,
+            Page::Progress.icon(),
             "4. Avancement",
             "Comparer avec une capture de ta survie et ne garder que ce qu'il reste à construire.",
         ),
         (
-            icons::SCISSORS,
+            Page::Split.icon(),
             "5. Découper",
             "Des régions qui tiennent dans tes shulkers, accessibles à pied, dans l'ordre de construction, avec leurs matériaux.",
         ),

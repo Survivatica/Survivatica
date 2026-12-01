@@ -41,6 +41,18 @@ pub enum Page {
 }
 
 impl Page {
+    /// The page's icon: the same in the rail, the panel heading and the home page.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Page::Home => crate::icons::HOUSE,
+            Page::Inspect => crate::icons::CUBE,
+            Page::Prune => crate::icons::BROOM,
+            Page::Replace => crate::icons::SWAP,
+            Page::Progress => crate::icons::FLAG_CHECKERED,
+            Page::Split => crate::icons::SCISSORS,
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Page::Home => "Accueil",

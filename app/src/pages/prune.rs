@@ -464,7 +464,7 @@ impl PruneTool {
                 Tab::Types => self.types_ui(ui, cx),
             }
             ui.add_space(10.0);
-            theme::section_title(ui, icons::BROOM, "Résultat");
+            theme::section_title(ui, icons::CHART_LINE_UP, "Résultat");
             result_card(ui, cx, current.as_ref().map(|(_, o)| o.as_ref()), self.job.is_some());
         });
         self.sync_preview(cx);
@@ -611,7 +611,7 @@ impl PruneTool {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let picking = self.picking == Some(bound);
                         let pick = ui
-                            .add(egui::Button::new(theme::icon(icons::CROSSHAIR, 15.0).color(if picking {
+                            .add(egui::Button::new(theme::icon(icons::EYEDROPPER, 15.0).color(if picking {
                                 color::ACCENT
                             } else {
                                 color::TEXT
