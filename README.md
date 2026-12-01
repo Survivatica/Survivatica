@@ -8,7 +8,7 @@
 
 Inspecter · nettoyer · simplifier · suivre l'avancement · découper en étapes qui tiennent dans tes shulkers
 
-[![Build](https://github.com/Chicktife/Survivatica/actions/workflows/build.yml/badge.svg)](https://github.com/Chicktife/Survivatica/actions/workflows/build.yml)
+[![Build](https://github.com/Survivatica/Survivatica/actions/workflows/build.yml/badge.svg)](https://github.com/Survivatica/Survivatica/actions/workflows/build.yml)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
 ![Windows · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20Linux-supported-4ade80)
 ![Minecraft 1.21](https://img.shields.io/badge/Minecraft-1.21-60a5fa)
@@ -105,7 +105,7 @@ Découpe la construction en régions qui tiennent chacune dans **64, 27 ou 1 shu
 
 ### Windows
 
-Télécharge `Survivatica.exe` depuis la dernière [Release](https://github.com/Chicktife/Survivatica/releases), ou depuis l'onglet [Actions](https://github.com/Chicktife/Survivatica/actions) (dernier run → artefact *Survivatica-windows*). Aucune installation : lance l'exécutable.
+Télécharge `Survivatica.exe` depuis la dernière [Release](https://github.com/Survivatica/Survivatica/releases), ou depuis l'onglet [Actions](https://github.com/Survivatica/Survivatica/actions) (dernier run → artefact *Survivatica-windows*). Aucune installation : lance l'exécutable.
 
 ### Linux
 
@@ -120,7 +120,7 @@ Le script installe le binaire dans `~/.local/bin`, l'icône et l'entrée du menu
 ### Depuis les sources
 
 ```bash
-git clone https://github.com/Chicktife/Survivatica.git
+git clone https://github.com/Survivatica/Survivatica.git
 ```
 
 ```bash
