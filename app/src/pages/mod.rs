@@ -4,6 +4,7 @@
 pub mod home;
 mod inspect;
 mod progress;
+mod prune;
 mod replace;
 mod settings;
 mod split;
@@ -18,6 +19,7 @@ use litestudio_schematic::{BlockBox, Structure};
 
 pub use inspect::InspectTool;
 pub use progress::ProgressTool;
+pub use prune::PruneTool;
 pub use replace::{PREVIEW_LABEL as REPLACE_PREVIEW, ReplacePage, apply_mapping};
 pub use settings::SettingsWindow;
 pub use split::SplitTool;
@@ -33,6 +35,7 @@ pub enum Page {
     Home,
     Inspect,
     Replace,
+    Prune,
     Split,
     Progress,
 }
@@ -43,6 +46,7 @@ impl Page {
             Page::Home => "Accueil",
             Page::Inspect => "Inspecteur",
             Page::Replace => "Remplacer et simplifier",
+            Page::Prune => "Nettoyage intelligent",
             Page::Split => "Découpage survie",
             Page::Progress => "Avancement",
         }

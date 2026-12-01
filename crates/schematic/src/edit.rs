@@ -69,6 +69,27 @@ impl Structure {
         self.fluid_ticks.retain(|t| !lost.contains(&t.pos));
         report
     }
+
+    /// Keep only the blocks `i` for which `keep(i)` is true (indices into
+    /// `positions` / `states`); the others become air and lose their tile
+    /// entity and scheduled ticks. The palette is left as is. Returns the
+    /// number of blocks removed.
+    pub fn retain_blocks(&mut self, mut keep: impl FnMut(usize) -> bool) -> usize {
+        let decisions: Vec<bool> = (0..self.positions.len()).map(&mut keep).collect();
+        let removed: HashSet<_> =
+            self.positions.iter().zip(&decisions).filter(|(_, k)| !**k).map(|(p, _)| *p).collect();
+        if removed.is_empty() {
+            return 0;
+        }
+        let mut i = 0;
+        self.positions.retain(|_| (decisions[i], i += 1).0);
+        i = 0;
+        self.states.retain(|_| (decisions[i], i += 1).0);
+        self.tile_entities.retain(|t| !removed.contains(&t.pos));
+        self.block_ticks.retain(|t| !removed.contains(&t.pos));
+        self.fluid_ticks.retain(|t| !removed.contains(&t.pos));
+        removed.len()
+    }
 }
 
 /// Suffix → block-entity type shared by every block ending with it.
@@ -149,6 +170,16 @@ mod tests {
         assert_eq!(r, super::EditReport { changed: 1, removed: 1 });
         assert_eq!(s.block_count(), 3);
         assert!(s.tile_entities.is_empty());
+    }
+
+    #[test]
+    fn retaining_blocks_drops_the_others_and_their_tile_entities() {
+        let mut s = sample();
+        assert_eq!(s.retain_blocks(|i| i != 1 && i != 3), 2);
+        assert_eq!(s.positions, vec![IVec3::new(0, 0, 0), IVec3::new(2, 0, 0)]);
+        assert_eq!(s.states, vec![1, 3]);
+        assert!(s.tile_entities.is_empty(), "the chest was removed");
+        assert_eq!(s.retain_blocks(|_| true), 0);
     }
 
     #[test]

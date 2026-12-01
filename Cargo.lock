@@ -1907,6 +1907,7 @@ dependencies = [
  "litestudio-materials",
  "litestudio-mesh",
  "litestudio-nbt",
+ "litestudio-prune",
  "litestudio-render",
  "litestudio-schematic",
  "litestudio-split",
@@ -1970,6 +1971,16 @@ dependencies = [
  "flate2",
  "indexmap",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "litestudio-prune"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "litestudio-materials",
+ "litestudio-nbt",
+ "litestudio-schematic",
 ]
 
 [[package]]

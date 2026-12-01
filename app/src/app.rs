@@ -16,8 +16,8 @@ use crate::jobs::Job;
 use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
-    Action, InspectTool, Page, PageContext, ProgressTool, REPLACE_PREVIEW, ReplacePage, SettingsWindow, SplitTool,
-    ViewFilters, home,
+    Action, InspectTool, Page, PageContext, ProgressTool, PruneTool, REPLACE_PREVIEW, ReplacePage, SettingsWindow,
+    SplitTool, ViewFilters, home,
 };
 use crate::resources::{self, IconKey, Resources};
 use crate::settings::Settings;
@@ -58,6 +58,7 @@ pub struct LitestudioApp {
     resources: Resources,
     inspect: InspectTool,
     replace: ReplacePage,
+    prune: PruneTool,
     split: SplitTool,
     progress: ProgressTool,
     settings_window: SettingsWindow,
@@ -93,6 +94,7 @@ impl LitestudioApp {
             layer_value: 0,
             inspect: InspectTool::default(),
             replace: ReplacePage::default(),
+            prune: PruneTool::default(),
             progress: ProgressTool::default(),
             settings_window: SettingsWindow::default(),
             confirm: None,
@@ -268,6 +270,7 @@ impl LitestudioApp {
         self.viewport.attach(ctx, &self.gpu, doc.shown(), true);
         self.split.reset();
         self.replace = ReplacePage::default();
+        self.prune = PruneTool::default();
         self.progress = ProgressTool::default();
         self.inspect = InspectTool::default();
         self.notifications.push(
@@ -425,6 +428,7 @@ impl LitestudioApp {
                 (Page::Home, icons::HOUSE),
                 (Page::Inspect, icons::CUBE),
                 (Page::Replace, icons::SWAP),
+                (Page::Prune, icons::BROOM),
                 (Page::Split, icons::SCISSORS),
                 (Page::Progress, icons::FLAG_CHECKERED),
             ] {
@@ -792,6 +796,7 @@ impl eframe::App for LitestudioApp {
                         Page::Inspect => self.inspect.panel(ui, &mut cx),
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
+                        Page::Prune => self.prune.panel(ui, &mut cx),
                         Page::Home | Page::Replace => {}
                     }
                 });
@@ -934,6 +939,10 @@ impl LitestudioApp {
         &mut self.replace
     }
 
+    pub fn prune_tool_for_test(&mut self) -> &mut PruneTool {
+        &mut self.prune
+    }
+
     pub fn split_tool_for_test(&mut self) -> &mut SplitTool {
         &mut self.split
     }
@@ -944,6 +953,10 @@ impl LitestudioApp {
 
     /// Run one frame of the progress tool so its background work advances
     /// even when it is not the visible tool.
+    pub fn prune_busy_for_test(&self) -> bool {
+        self.prune.is_busy_for_test()
+    }
+
     pub fn progress_busy_for_test(&self) -> bool {
         self.progress.is_busy_for_test()
     }
