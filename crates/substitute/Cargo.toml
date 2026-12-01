@@ -1,0 +1,19 @@
+[package]
+name = "litestudio-substitute"
+description = "Smart block substitution: fewer block types to gather in survival"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+litestudio-materials = { version = "0.1.0", path = "../materials" }
+
+
+[dev-dependencies]
+litestudio-mesh = { version = "0.1.0", path = "../mesh" }
+litestudio-schematic = { version = "0.1.0", path = "../schematic" }
+litestudio-assets = { version = "0.1.0", path = "../assets" }
+
+[lints]
+workspace = true

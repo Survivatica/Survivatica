@@ -6,6 +6,9 @@ Keeps only what Litestudio needs:
   items:        {item: max stack size}
   blocks:       [block, ...]
   block_states: {block: [[property, [values...], default], ...]}   (vanilla property order)
+  block_traits: {block: [filter_light, emit_light, transparent, full_collision, tool]}
+                tool: 0 other, 1 axe, 2 pickaxe, 3 shovel, 4 hoe, 5 wool (shears)
+                (used to tell which blocks can stand in for each other)
 """
 import json
 import sys
@@ -39,9 +42,30 @@ def block_states(block):
     return [[name, values, default] for (name, values), default in zip(props, defaults)]
 
 
+FULL_CUBE = [[0, 0, 0, 1, 1, 1]]
+
+
+def tool(material):
+    material = material or ""
+    if "pickaxe" in material or "incorrect_for" in material:
+        return 2
+    for i, key in ((1, "mineable/axe"), (3, "shovel"), (4, "hoe"), (5, "wool")):
+        if key in material:
+            return i
+    return 0
+
+
+def block_traits(block, collisions):
+    ids = collisions["blocks"].get(block["name"], 0)
+    ids = ids if isinstance(ids, list) else [ids]
+    full = all(collisions["shapes"][str(i)] == FULL_CUBE for i in ids)
+    return [block["filterLight"], block["emitLight"], int(block["transparent"]), int(full), tool(block.get("material"))]
+
+
 def main(version):
     items = fetch(version, "items")
     blocks = fetch(version, "blocks")
+    collisions = fetch(version, "blockCollisionShapes")
     meta = fetch(version, "version")
     out = {
         "minecraft_version": meta["minecraftVersion"],
@@ -49,6 +73,7 @@ def main(version):
         "items": {i["name"]: int(i["stackSize"]) for i in sorted(items, key=lambda i: i["name"])},
         "blocks": sorted(b["name"] for b in blocks),
         "block_states": {b["name"]: block_states(b) for b in sorted(blocks, key=lambda b: b["name"])},
+        "block_traits": {b["name"]: block_traits(b, collisions) for b in sorted(blocks, key=lambda b: b["name"])},
     }
     dest = Path(__file__).resolve().parents[1] / "crates" / "materials" / "data" / f"minecraft_{version}.json"
     dest.write_text(json.dumps(out, separators=(",", ":")))

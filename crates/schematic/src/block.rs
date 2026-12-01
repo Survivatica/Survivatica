@@ -41,6 +41,11 @@ impl BlockState {
         self.0.id.split_once(':').map_or(&self.0.id, |(_, n)| n)
     }
 
+    /// Namespace, e.g. `minecraft`.
+    pub fn namespace(&self) -> &str {
+        self.0.id.split_once(':').map_or("minecraft", |(ns, _)| ns)
+    }
+
     pub fn is_vanilla(&self) -> bool {
         self.0.id.starts_with("minecraft:")
     }

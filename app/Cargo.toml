@@ -17,6 +17,7 @@ litestudio-nbt = { version = "0.1.0", path = "../crates/nbt" }
 litestudio-render = { version = "0.1.0", path = "../crates/render" }
 litestudio-schematic = { version = "0.1.0", path = "../crates/schematic" }
 litestudio-split = { version = "0.1.0", path = "../crates/split" }
+litestudio-substitute = { version = "0.1.0", path = "../crates/substitute" }
 log = "0.4.35"
 rayon = "1.12.0"
 rfd = "0.18"

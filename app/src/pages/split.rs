@@ -216,7 +216,7 @@ impl SplitTool {
             _ => Vec::new(),
         };
 
-        let ours = cx.filters.regions.as_ref().is_some_and(|(l, _)| l.starts_with(SELECTION_FILTER));
+        let ours = cx.filters.has_region_entry(SELECTION_FILTER);
         if self.filter_applied && !ours {
             self.only_selection = false; // removed from the status bar
         }
@@ -225,12 +225,10 @@ impl SplitTool {
             Some(o) if self.only_selection && !self.selected.is_empty() => {
                 let boxes: Vec<BlockBox> = self.selected.iter().map(|&i| o.result.regions[i].bounds).collect();
                 let label = format!("{SELECTION_FILTER} ({})", boxes.len());
-                if cx.filters.regions.as_ref().is_none_or(|(l, b)| *l != label || **b != *boxes) {
-                    cx.filters.regions = Some((label, Arc::from(boxes)));
-                }
+                cx.filters.set_region_entry(SELECTION_FILTER, Some((label, Arc::from(boxes))));
                 self.filter_applied = true;
             }
-            _ if ours => cx.filters.regions = None,
+            _ if ours => cx.filters.set_region_entry(SELECTION_FILTER, None),
             _ => {}
         }
         overlays

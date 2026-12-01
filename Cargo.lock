@@ -1910,6 +1910,7 @@ dependencies = [
  "litestudio-render",
  "litestudio-schematic",
  "litestudio-split",
+ "litestudio-substitute",
  "log",
  "rayon",
  "rfd",
@@ -2007,6 +2008,16 @@ dependencies = [
  "litestudio-schematic",
  "rayon",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "litestudio-substitute"
+version = "0.1.0"
+dependencies = [
+ "litestudio-assets",
+ "litestudio-materials",
+ "litestudio-mesh",
+ "litestudio-schematic",
 ]
 
 [[package]]

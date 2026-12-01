@@ -76,13 +76,29 @@ impl InspectTool {
                                 .size(12.5),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let label = format!("Région {}", r.name);
+                                let on = cx.filters.regions.iter().any(|(l, _)| *l == label);
+                                let tip = if on {
+                                    "Ne plus isoler cette région"
+                                } else {
+                                    "Isoler cette région (plusieurs possibles)"
+                                };
                                 if ui
-                                    .small_button(theme::icon(icons::EYE, 14.0))
-                                    .on_hover_text("Isoler cette région")
+                                    .add(
+                                        egui::Button::new(theme::icon(icons::EYE, 14.0).color(if on {
+                                            color::ACCENT
+                                        } else {
+                                            color::TEXT
+                                        }))
+                                        .small(),
+                                    )
+                                    .on_hover_text(tip)
                                     .clicked()
                                 {
-                                    cx.filters.regions = Some((r.name.clone(), Arc::from(vec![r.bounds])));
-                                    cx.viewport.frame_box(r.bounds);
+                                    cx.filters.toggle_region(&label, Arc::from(vec![r.bounds]));
+                                    if !on {
+                                        cx.viewport.frame_box(r.bounds);
+                                    }
                                 }
                             });
                         });
@@ -119,11 +135,13 @@ impl InspectTool {
                         .desired_width(f32::INFINITY),
                 );
                 ui.label(
-                    RichText::new("Clique sur un bloc pour ne montrer que lui.").color(color::TEXT_FAINT).size(12.0),
+                    RichText::new("Clique sur des blocs pour ne montrer qu'eux (plusieurs possibles).")
+                        .color(color::TEXT_FAINT)
+                        .size(12.0),
                 );
                 let needle = self.palette_filter.to_lowercase();
                 let total = s.block_count().max(1) as f32;
-                let isolated = cx.filters.blocks.as_ref().map(|(_, m)| m.clone());
+                let isolated = cx.filters.to_filter().states;
                 egui::ScrollArea::vertical().id_salt("palette").max_height(320.0).show(ui, |ui| {
                     for &(st, n) in view
                         .block_counts
@@ -149,11 +167,12 @@ impl InspectTool {
                             .on_hover_text(state.to_string());
                         if row.clicked() {
                             if selected {
-                                cx.filters.blocks = None;
+                                // Drop every entry showing this state.
+                                cx.filters.blocks.retain(|(_, m)| !m.get(st as usize).copied().unwrap_or(false));
                             } else {
                                 let mut mask = vec![false; s.palette.len()];
                                 mask[st as usize] = true;
-                                cx.filters.blocks = Some((format!("Seulement {}", state.name()), Arc::from(mask)));
+                                cx.filters.toggle_blocks(&format!("Bloc {}", state.name()), Arc::from(mask));
                             }
                         }
                     }

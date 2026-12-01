@@ -83,8 +83,48 @@ fn ui_snapshots() {
     save(&mut harness, "02-inspect");
 
     harness.state_mut().navigate_for_test(Page::Replace);
-    harness.run_steps(6);
+    harness.run_steps(2);
+    settle(&mut harness, |app| !app.replace_page_busy_for_test());
     save(&mut harness, "03-replace");
+    harness.state_mut().replace_page_for_test().preset_for_test(litestudio_substitute::Preset::Balanced);
+    harness.run_steps(4);
+    save(&mut harness, "03b-replace-balanced");
+    harness.state_mut().replace_page_for_test().configure_for_test(|c| {
+        let wood = c.families.entry(litestudio_substitute::FamilyId::Wood).or_default();
+        wood.enabled = true;
+        wood.keep = ["spruce".to_owned()].into();
+        c.overrides
+            .insert("minecraft:campfire".into(), litestudio_substitute::Override::Replace("minecraft:lantern".into()));
+    });
+    harness.state_mut().replace_page_for_test().show_result_for_test(false, true);
+    harness.run_steps(4);
+    save(&mut harness, "03c-replace-by-target");
+    harness.state_mut().replace_page_for_test().show_result_for_test(true, false);
+    harness.run_steps(4);
+    save(&mut harness, "03d-replace-final-list");
+    harness.state_mut().replace_page_for_test().show_result_for_test(false, false);
+    harness.state_mut().replace_page_for_test().open_picker_for_test(vec!["minecraft:andesite_slab".into()]);
+    harness.run_steps(6);
+    save(&mut harness, "03e-replace-picker");
+    harness.state_mut().replace_page_for_test().close_picker_for_test();
+    harness.state_mut().replace_page_for_test().open_picker_for_test(vec![]);
+    harness.run_steps(6);
+    save(&mut harness, "03f-replace-picker-new");
+    harness.state_mut().replace_page_for_test().close_picker_for_test();
+
+    let request = crate::locator::LocateRequest {
+        label: "mossy_cobblestone devient cobblestone".into(),
+        ids: vec!["minecraft:mossy_cobblestone".into()],
+        mapping: Some(std::sync::Arc::new(
+            [("minecraft:mossy_cobblestone".to_owned(), "minecraft:cobblestone".to_owned())].into(),
+        )),
+    };
+    harness.state_mut().locate_for_test(&ctx, request, true);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    std::thread::sleep(Duration::from_millis(1100));
+    harness.run_steps(4);
+    save(&mut harness, "03g-locate");
+    harness.state_mut().close_locator_for_test();
 
     harness.state_mut().navigate_for_test(Page::Split);
     harness.state_mut().split_tool_for_test().set_capacity(120);
@@ -109,4 +149,39 @@ fn ui_snapshots() {
     harness.state_mut().navigate_for_test(Page::Home);
     harness.run_steps(3);
     save(&mut harness, "07-home-recent");
+}
+
+/// The whole rules column of the replace page, in a tall window, then in a
+/// small one with every material listed (chips must wrap, nothing overflows).
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_replace_rules() {
+    replace_rules_at(egui::vec2(1500.0, 2600.0), "08-replace-rules-strong", false);
+    replace_rules_at(egui::vec2(1150.0, 1900.0), "09-replace-rules-narrow", true);
+}
+
+fn replace_rules_at(size: egui::Vec2, name: &str, all_materials: bool) {
+    let sample = workspace().join("shématics/Temple Piramyde Final.litematic");
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let mut harness = Harness::builder().with_size(size).wgpu().build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    harness.state_mut().open_for_test(&ctx, sample);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().navigate_for_test(Page::Replace);
+    harness.run_steps(2);
+    settle(&mut harness, |app| !app.replace_page_busy_for_test());
+    harness.state_mut().replace_page_for_test().preset_for_test(litestudio_substitute::Preset::Strong);
+    if all_materials {
+        harness.state_mut().replace_page_for_test().show_all_materials_for_test();
+        harness.state_mut().replace_page_for_test().configure_for_test(|c| {
+            for f in litestudio_substitute::FamilyId::ALL {
+                c.families.entry(f).or_default().enabled = true;
+            }
+        });
+    }
+    harness.run_steps(6);
+    save(&mut harness, name);
 }

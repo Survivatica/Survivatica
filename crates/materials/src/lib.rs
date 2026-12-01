@@ -14,7 +14,7 @@ mod resolver;
 mod stack;
 mod table;
 
-pub use catalog::{BlockCatalog, BlockDef, PropertyDef};
+pub use catalog::{BlockCatalog, BlockDef, BlockTraits, PropertyDef, Tool};
 pub use resolver::{BlockItemResolver, FluidPolicy};
 pub use stack::StackSizes;
 pub use table::{MaterialLine, MaterialTable};
