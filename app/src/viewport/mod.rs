@@ -155,6 +155,14 @@ impl Viewport3d {
         }
     }
 
+    /// Frame `b` from the isometric viewpoint.
+    pub fn frame_iso(&mut self, b: BlockBox) {
+        self.frame_box(b);
+        self.controller.camera.yaw = 0.75;
+        self.controller.camera.pitch = -0.5;
+        self.controller.update(&CameraInput::default());
+    }
+
     pub fn preset(&mut self, preset: ViewPreset) {
         let Some(b) = self.content else { return };
         self.frame_box(b);

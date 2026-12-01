@@ -204,3 +204,56 @@ fn sample_schematics_split_exactly() {
         }
     }
 }
+
+#[test]
+fn sectors_keep_regions_walkable() {
+    // A solid block 8 high: sectors are columns from the ground up, each
+    // standing on the ground (nothing floats).
+    let mut s = synthetic_block(32, 8, 32);
+    let res = BlockItemResolver::default();
+    let never = AtomicBool::new(false);
+    let p = PartitionParams { capacity: 27, ..PartitionParams::default() };
+    let r = split(&s, &p, &res, &|_| {}, &never).unwrap();
+    assert!(r.regions.len() > 2);
+    for reg in &r.regions {
+        assert_eq!(reg.content.unwrap().size().y, 8, "{} is not a column", reg.name);
+        assert!(reg.islands.is_empty());
+    }
+    // A block in the air is a floating island.
+    s.positions.push(IVec3::new(5, 11, 5));
+    s.states.push(1);
+    let r = split(&s, &p, &res, &|_| {}, &never).unwrap();
+    assert_eq!(r.regions.iter().map(|x| x.islands.len()).sum::<usize>(), 1);
+}
+
+/// A solid box of stone and planks alternating, with air above.
+fn synthetic_block(dx: i32, dy: i32, dz: i32) -> Structure {
+    let mut positions = Vec::new();
+    let mut states = Vec::new();
+    for y in 0..dy {
+        for z in 0..dz {
+            for x in 0..dx {
+                positions.push(IVec3::new(x, y, z));
+                states.push(1 + ((x + y + z) % 2) as u32);
+            }
+        }
+    }
+    Structure {
+        palette: vec![
+            BlockState::air(),
+            BlockState::simple("minecraft:stone"),
+            BlockState::simple("minecraft:oak_planks"),
+        ],
+        positions,
+        states,
+        source_boxes: vec![litestudio_schematic::BlockBox::new(IVec3::ZERO, IVec3::new(dx, dy + 4, dz))],
+        tile_entities: vec![],
+        entities: vec![],
+        block_ticks: vec![],
+        fluid_ticks: vec![],
+        version: 7,
+        sub_version: Some(1),
+        data_version: 4671,
+        metadata: Default::default(),
+    }
+}

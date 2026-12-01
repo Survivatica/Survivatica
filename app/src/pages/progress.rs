@@ -268,36 +268,7 @@ impl ProgressTool {
                     }
                     return;
                 }
-                ui.label(RichText::new("Positions trouvées (la meilleure est sélectionnée) :").color(color::TEXT_DIM).size(12.5));
-                for c in &self.candidates {
-                    let pct = c.matches as f32 / c.progress_blocks.max(1) as f32 * 100.0;
-                    let text = format!("{}  —  {:.0} % des blocs de la capture correspondent", c.transform.describe(), pct);
-                    if ui.radio(self.transform == Some(c.transform), text).clicked() {
-                        self.transform = Some(c.transform);
-                    }
-                }
-                egui::CollapsingHeader::new("Ajuster à la main").show(ui, |ui| {
-                    if let Some(t) = &mut self.transform {
-                        ui.horizontal(|ui| {
-                            ui.label("Rotation");
-                            for (r, label) in [(Rotation::R0, "0°"), (Rotation::R90, "90°"), (Rotation::R180, "180°"), (Rotation::R270, "270°")] {
-                                ui.selectable_value(&mut t.rotation, r, label);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Miroir");
-                            for (m, label) in [(Mirror::None, "aucun"), (Mirror::X, "X"), (Mirror::Z, "Z")] {
-                                ui.selectable_value(&mut t.mirror, m, label);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Décalage");
-                            ui.add(egui::DragValue::new(&mut t.offset.x).prefix("x "));
-                            ui.add(egui::DragValue::new(&mut t.offset.y).prefix("y "));
-                            ui.add(egui::DragValue::new(&mut t.offset.z).prefix("z "));
-                        });
-                    }
-                });
+                alignment_ui(ui, &self.candidates, &mut self.transform);
             });
 
             // 3. Result
@@ -398,3 +369,109 @@ impl ProgressTool {
 }
 
 const PREVIEW_LABEL: &str = "reste à construire";
+
+/// Share of the capture's blocks that land on the same block in the base.
+fn share(c: &AlignmentCandidate) -> f32 {
+    c.matches as f32 / c.progress_blocks.max(1) as f32
+}
+
+/// Another candidate this close to the best one makes the choice ambiguous
+/// (symmetric builds).
+const AMBIGUOUS: f32 = 0.75;
+
+/// The position found, how sure it is, alternatives only when they are
+/// credible, and a manual adjustment.
+fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform: &mut Option<Transform>) {
+    let Some(best) = candidates.first() else { return };
+    let Some(t) = transform.as_mut() else { return };
+    let rivals: Vec<&AlignmentCandidate> =
+        candidates.iter().skip(1).filter(|c| share(c) >= share(best) * AMBIGUOUS).collect();
+    let current = candidates.iter().find(|c| c.transform == *t);
+    let (glyph, tone, verdict) = match current {
+        Some(c) if rivals.is_empty() && share(c) >= 0.3 => (icons::CHECK_CIRCLE, color::ACCENT, "Position trouvée"),
+        Some(_) if !rivals.is_empty() => (icons::WARNING, color::WARNING, "Position à confirmer"),
+        Some(_) => (icons::WARNING, color::WARNING, "Peu de blocs en commun"),
+        None => (icons::PENCIL_SIMPLE, color::INFO, "Position ajustée à la main"),
+    };
+    ui.horizontal(|ui| {
+        ui.label(theme::icon(glyph, 20.0).color(tone));
+        ui.label(RichText::new(verdict).strong().size(15.0));
+        if let Some(c) = current {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                theme::badge(ui, format!("{:.0} % en commun", share(c) * 100.0), tone).on_hover_text(
+                    "Part des blocs de la capture qui tombent sur le même bloc dans la schematic. Moins de 100 % \
+                     est normal : la capture contient aussi le terrain autour et ce qui n'est pas encore fini.",
+                );
+            });
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let rotation = match t.rotation {
+            Rotation::R0 => "0°",
+            Rotation::R90 => "90°",
+            Rotation::R180 => "180°",
+            Rotation::R270 => "270°",
+        };
+        let mirror = match t.mirror {
+            Mirror::None => "sans miroir",
+            Mirror::X => "miroir X",
+            Mirror::Z => "miroir Z",
+        };
+        theme::chip(ui, icons::ARROWS_CLOCKWISE, &format!("rotation {rotation}"), false);
+        theme::chip(ui, icons::SWAP, mirror, false);
+        theme::chip(ui, icons::MAP_PIN, &format!("décalage {} {} {}", t.offset.x, t.offset.y, t.offset.z), false);
+    });
+    if !rivals.is_empty() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Une autre position est presque aussi bonne (construction symétrique ?) : choisis la bonne.")
+                .color(color::WARNING)
+                .size(12.5),
+        );
+        for c in std::iter::once(best).chain(rivals.iter().copied()) {
+            let text = format!("{}  ·  {:.0} %", c.transform.describe(), share(c) * 100.0);
+            if ui.radio(*t == c.transform, text).clicked() {
+                *t = c.transform;
+            }
+        }
+    }
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(RichText::new("Ajuster").color(color::TEXT_DIM)).id_salt("align-adjust").show(
+        ui,
+        |ui| {
+            egui::Grid::new("align-grid").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
+                ui.label("Rotation");
+                theme::segmented(
+                    ui,
+                    &mut t.rotation,
+                    &[(Rotation::R0, "0°"), (Rotation::R90, "90°"), (Rotation::R180, "180°"), (Rotation::R270, "270°")],
+                );
+                ui.end_row();
+                ui.label("Miroir");
+                theme::segmented(ui, &mut t.mirror, &[(Mirror::None, "aucun"), (Mirror::X, "X"), (Mirror::Z, "Z")]);
+                ui.end_row();
+                for (axis, label) in [(0, "Décalage X"), (1, "Décalage Y"), (2, "Décalage Z")] {
+                    ui.label(label);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("−").clicked() {
+                            t.offset[axis] -= 1;
+                        }
+                        ui.add(egui::DragValue::new(&mut t.offset[axis]).speed(0.2));
+                        if ui.small_button("+").clicked() {
+                            t.offset[axis] += 1;
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            if *t != best.transform
+                && ui
+                    .small_button(format!("{}  Revenir à la position trouvée", icons::ARROW_COUNTER_CLOCKWISE))
+                    .clicked()
+            {
+                *t = best.transform;
+            }
+        },
+    );
+}

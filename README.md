@@ -2,19 +2,22 @@
 
 Application de bureau pour préparer en Survie les schematics **Litematica** (`.litematic`). Tout s'organise autour d'une vue 3D fluide, avec les vraies textures Minecraft.
 
+Le rail de gauche suit l'ordre de travail : inspecter, nettoyer, remplacer, comparer avec la survie, découper.
+
 | Outil | Ce qu'il fait |
 |---|---|
-| **Inspecteur** | Informations sur la schematic, bloc survolé, blocs utilisés (clic = n'afficher que ce bloc), réglages du rendu, performances |
-| **Remplacer et simplifier** | Page dédiée pour réduire le nombre de types de blocs à farmer. Remplacements manuels (un ou plusieurs blocs → un autre, ou suppression) et règles intelligentes : variantes décoratives (fissuré, moussu, écorcé…), familles (garder 1 à N bois, pierres, couleurs, verres ; le reste va au plus ressemblant), blocs rares (moins de N blocs → bloc de même forme et de couleur proche déjà présent). Liste détaillée de ce qui devient quoi et pourquoi, aperçu 3D, application annulable |
-| **Nettoyage intelligent** | Retire les blocs que personne ne verra jamais (terrain enregistré sous le build, cœur des murs pleins), quel que soit leur type, en gardant tout ce qui touche l'air visible : chemins, tunnels, pièces, lit des lacs. Épaisseur gardée réglable, aperçu « après » et « ce qui part », application annulable |
-| **Découpage survie** | Découpe en régions qui tiennent chacune dans 64, 27 ou 1 shulker(s), ou une capacité libre, dans l'ordre de construction. Sélection multiple, « afficher uniquement la sélection », matériaux cumulés avec icônes, vérification exacte, export complet, de la sélection ou un fichier par région |
-| **Avancement** | Charge une capture Litematica de ce qui est déjà construit en survie, la recale automatiquement (décalage, rotation 0/90/180/270°, miroir), puis montre le % construit, les blocs restants et les blocs faux (encadrés en rouge). « Garder seulement le reste », à découper ensuite, ou exporter le reste |
+| **Inspecteur** | Informations sur la schematic, bloc survolé, blocs utilisés **par type** sur toute la hauteur du panneau : clic pour n'afficher que ce type (plusieurs possibles), 🗑 pour supprimer tous les blocs d'un type en un clic (annulable), barre d'actions pour les types affichés |
+| **Nettoyer** | Trois onglets avec le même aperçu (schematic / après / ce qui part) et le même bouton « Retirer » épinglé en bas. **Intelligent** : les blocs que personne ne verra jamais (voir plus bas). **Par hauteur** : tout ce qui est sous et/ou au-dessus d'un Y, tapé ou pris sur un bloc de la vue 3D. **Par type** : toute l'eau, toute la végétation…, avec des groupes rapides |
+| **Remplacer et simplifier** | Page dédiée pour réduire le nombre de types de blocs à farmer. Remplacements manuels et règles intelligentes : variantes décoratives, familles, blocs rares. Liste détaillée de ce qui devient quoi et pourquoi, aperçu 3D, application annulable |
+| **Avancement** | Charge une capture Litematica de ce qui est déjà construit en survie et la recale automatiquement (décalage, rotation, miroir) : une carte « Position trouvée » avec sa fiabilité ; les autres positions n'apparaissent que si elles sont presque aussi bonnes (construction symétrique) ; réglage fin par boutons ±1. Puis % construit, blocs restants et blocs faux (encadrés en rouge), « Garder seulement le reste » ou export |
+| **Découpage survie** | Régions qui tiennent chacune dans 64, 27 ou 1 shulker(s), ou une capacité libre, dans l'ordre de construction. **Secteurs, à pied** (par défaut) : chaque région est un morceau de la carte du sol jusqu'en haut, accessible sans voler ; ou **étages**. Îlots flottants signalés (⚠) et encadrés en orange. Clic sur une région : elle seule ; case : l'ajouter à l'affichage ; la vue se recadre en isométrique à chaque fois. Matériaux cumulés, vérification exacte, export complet, des régions affichées ou un fichier par région |
 
 **Toujours disponibles**
 - Annuler / rétablir (Ctrl+Z / Ctrl+Maj+Z).
 - Export de la schematic modifiée (Ctrl+S), avec un avertissement avant de perdre des modifications.
 - Vue par couche et points de vue prédéfinis.
 - Filtres de vue cumulables, avec plusieurs blocs ou plusieurs régions à la fois, affichés en pastilles amovibles dans la barre d'état.
+- **Clic molette** (ou touche **I**) sur un bloc de la vue 3D : ajoute son type aux blocs visibles, ou l'en retire.
 - Aide des raccourcis (F1).
 
 ### Remplacement intelligent
@@ -112,7 +115,7 @@ app/                      binaire `litestudio` (eframe + egui)
   app.rs                  shell : rail de navigation, barre d'outils, barre d'état, jobs, annuler/refaire, export
   document.rs             document ouvert : Structure courante, vue 3D dérivée, historique, aperçu
   resources.rs            textures Minecraft (détection, chargement, téléchargement) + cache d'icônes
-  pages/                  Accueil + outils (Inspecteur, Remplacer, Nettoyage, Découpage, Avancement) + Paramètres
+  pages/                  Accueil + outils (Inspecteur, Nettoyer, Remplacer, Avancement, Découpage) + Paramètres
                           (les outils lisent un PageContext et émettent des Actions ; les filtres de vue sont combinés)
   viewport/               vue 3D : caméra, sélection par rayon, streaming des meshes, repère d'axes
 crates/
@@ -157,7 +160,7 @@ Mesures sur un Intel Raptor Lake-U (iGPU), en 1600×900 avec MSAA 4x :
 cargo test --workspace
 ```
 
-148 tests : formats, parité avec Litemapy, matériaux, découpage, comparaison, nettoyage, assets avec le vrai jar s'il est en cache, mesher, renderer.
+150 tests : formats, parité avec Litemapy, matériaux, découpage, comparaison, nettoyage, assets avec le vrai jar s'il est en cache, mesher, renderer.
 
 ```bash
 cargo clippy --workspace --all-targets
@@ -181,6 +184,10 @@ cargo run --release -p litestudio-compare --example progress -- base.litematic c
 
 ```bash
 cargo run --release -p litestudio-split --example split -- in.litematic out.litematic --capacity 1728
+```
+
+```bash
+cargo run --release -p litestudio-split --example islands -- in.litematic --capacity 1728 [--floors]
 ```
 
 ```bash

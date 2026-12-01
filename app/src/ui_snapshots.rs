@@ -166,11 +166,11 @@ fn ui_snapshots() {
     settle(&mut harness, |app| app.is_idle_for_test());
     save(&mut harness, "04-split");
 
-    harness.state_mut().split_tool_for_test().select_for_test(&[0, 1, 2], true);
+    harness.state_mut().split_tool_for_test().select_for_test(&[0, 1, 2]);
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
     save(&mut harness, "05-split-selection");
-    harness.state_mut().split_tool_for_test().select_for_test(&[], false);
+    harness.state_mut().split_tool_for_test().select_for_test(&[]);
 
     let capture = std::env::temp_dir().join("litestudio-capture-test.litematic");
     synthetic_capture(&sample, &capture);

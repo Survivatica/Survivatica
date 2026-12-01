@@ -126,36 +126,47 @@ fn recent_files(ui: &mut egui::Ui, cx: &mut PageContext) {
 }
 
 fn features(ui: &mut egui::Ui) {
-    theme::section_title(ui, icons::LIGHTNING, "Fonctionnalités");
-    ui.columns(2, |cols| {
-        feature(
-            &mut cols[0],
-            icons::SWAP,
-            "Remplacer des blocs",
-            "Change un type de bloc par un autre en gardant l'orientation, ou supprime-le. Annulable, puis exportable.",
-        );
-        feature(
-            &mut cols[1],
-            icons::FLAG_CHECKERED,
-            "Avancement",
-            "Compare avec une capture de ta survie et ne garde que ce qu'il reste à construire, même si la capture est tournée.",
-        );
-    });
-    ui.add_space(8.0);
-    ui.columns(2, |cols| {
-        feature(
-            &mut cols[0],
+    theme::section_title(ui, icons::LIGHTNING, "Étapes, dans l'ordre du rail");
+    let steps: [(&str, &str, &str); 6] = [
+        (
             icons::CUBE,
-            "Viewer 3D",
-            "Rendu GPU fluide avec les vraies textures Minecraft, même sur de très grosses constructions. Vue orbite ou vol libre, vue par couche, bloc survolé.",
-        );
-        feature(
-            &mut cols[1],
+            "1. Inspecter",
+            "La construction en 3D avec les vraies textures, les blocs utilisés par type. Clic molette sur un bloc : n'afficher que ce type.",
+        ),
+        (
+            icons::BROOM,
+            "2. Nettoyer",
+            "Retirer ce que personne ne verra (terrain enfoui, grottes sombres), tout ce qui est sous ou au-dessus d'une hauteur, ou des types entiers (toute l'eau…).",
+        ),
+        (
+            icons::SWAP,
+            "3. Remplacer",
+            "Moins de types de blocs à farmer : variantes, familles, blocs rares, en gardant formes et orientations.",
+        ),
+        (
+            icons::FLAG_CHECKERED,
+            "4. Avancement",
+            "Comparer avec une capture de ta survie et ne garder que ce qu'il reste à construire.",
+        ),
+        (
             icons::SCISSORS,
-            "Découpage survie",
-            "Découpe la construction en régions qui tiennent chacune dans 64 shulker boxes, dans un ordre de construction logique, avec la liste de matériaux de chaque étape.",
-        );
-    });
+            "5. Découper",
+            "Des régions qui tiennent dans tes shulkers, accessibles à pied, dans l'ordre de construction, avec leurs matériaux.",
+        ),
+        (
+            icons::FLOPPY_DISK,
+            "6. Exporter",
+            "Chaque modification s'annule (Ctrl+Z) ; exporte la schematic modifiée (Ctrl+S) ou les régions du découpage.",
+        ),
+    ];
+    for row in steps.chunks(2) {
+        ui.columns(2, |cols| {
+            for (col, &(glyph, title, text)) in cols.iter_mut().zip(row) {
+                feature(col, glyph, title, text);
+            }
+        });
+        ui.add_space(8.0);
+    }
 }
 
 fn feature(ui: &mut egui::Ui, glyph: &str, title: &str, text: &str) {
