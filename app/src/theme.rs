@@ -281,6 +281,30 @@ pub fn similarity_color(s: f32) -> Color32 {
     }
 }
 
+/// Bar pinned to the bottom of a tool panel, for its main actions (call it
+/// before the panel's scrolling content).
+pub fn footer<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Panel::bottom(format!("footer-{id}"))
+        .frame(egui::Frame::new().fill(color::PANEL).inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 }))
+        .show_separator_line(true)
+        .show(ui, |ui| ui.with_layout(egui::Layout::top_down(egui::Align::Min), add).inner)
+        .inner
+}
+
+/// Segmented control: one selectable label per option, in a row.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for &(v, label) in options {
+            if ui.selectable_label(*value == v, label).clicked() && *value != v {
+                *value = v;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

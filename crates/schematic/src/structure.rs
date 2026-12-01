@@ -89,6 +89,10 @@ impl Structure {
                 .palette
                 .iter()
                 .map(|b| {
+                    // Cave air and void air are air: never blocks to build.
+                    if b.is_air() {
+                        return 0;
+                    }
                     *index_of.entry(b.clone()).or_insert_with(|| {
                         palette.push(b.clone());
                         (palette.len() - 1) as u32

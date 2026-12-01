@@ -246,6 +246,9 @@ impl SettingsWindow {
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.ambient_occlusion, 0.0..=1.0).show_value(false)).changed();
                 ui.end_row();
+                ui.label("Brouillard de distance");
+                ui.checkbox(&mut settings.fog, "");
+                ui.end_row();
                 ui.label("Taille de l'interface");
                 let r = ui.add(
                     egui::Slider::new(&mut settings.ui_scale, 0.75..=1.75)

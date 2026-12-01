@@ -14,7 +14,6 @@ pub const AIRPLANE_TILT: &str = "\u{E5D6}";
 pub const GLOBE_HEMISPHERE_WEST: &str = "\u{E28C}";
 pub const EYE: &str = "\u{E220}";
 pub const SLIDERS_HORIZONTAL: &str = "\u{E434}";
-pub const GAUGE: &str = "\u{E628}";
 pub const PACKAGE: &str = "\u{E390}";
 pub const STOP: &str = "\u{E46C}";
 pub const CHECK_CIRCLE: &str = "\u{E184}";

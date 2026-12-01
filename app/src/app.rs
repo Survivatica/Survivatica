@@ -301,7 +301,10 @@ impl LitestudioApp {
                 }
                 Action::Open(path) => self.request_open(ctx, path),
                 Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
-                Action::Navigate(page) => self.page = page,
+                Action::Navigate(page) => {
+                    self.page = page;
+                    self.viewport.picking = false;
+                }
                 Action::Notify(level, text) => self.notifications.push(level, text),
                 Action::Edit { label, structure } => self.start_view_job(ctx, ViewJob::Commit(label), structure),
                 Action::Undo => {
@@ -387,6 +390,10 @@ impl LitestudioApp {
         if ctx.egui_wants_keyboard_input() || self.doc.is_none() || matches!(self.page, Page::Home | Page::Replace) {
             return;
         }
+        let isolate = ctx.input(|i| i.key_pressed(Key::I) && !i.modifiers.command);
+        if isolate && let Some(h) = self.viewport.hover {
+            self.toggle_hovered_type(h.state);
+        }
         let (frame, up, down, presets) = ctx.input(|i| {
             (
                 i.key_pressed(Key::F) && !i.modifiers.command,
@@ -416,6 +423,19 @@ impl LitestudioApp {
         }
     }
 
+    /// Add the type of the block `state` (of the shown view) to the visible
+    /// blocks, or remove it.
+    fn toggle_hovered_type(&mut self, state: u32) {
+        let Some(doc) = &self.doc else { return };
+        let palette = &doc.shown().structure.palette;
+        let Some(block) = palette.get(state as usize) else { return };
+        let id = block.id().to_owned();
+        let shown = self.filters.toggle_block_type(palette, &id);
+        let name = id.split_once(':').map_or(id.as_str(), |(_, n)| n);
+        let text = if shown { format!("Filtre : {name} ajouté") } else { format!("Filtre : {name} retiré") };
+        self.notifications.push(Level::Info, text);
+    }
+
     // ---------------------------------------------------------------- layout
 
     fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -427,10 +447,10 @@ impl LitestudioApp {
             for (page, glyph) in [
                 (Page::Home, icons::HOUSE),
                 (Page::Inspect, icons::CUBE),
-                (Page::Replace, icons::SWAP),
                 (Page::Prune, icons::BROOM),
-                (Page::Split, icons::SCISSORS),
+                (Page::Replace, icons::SWAP),
                 (Page::Progress, icons::FLAG_CHECKERED),
+                (Page::Split, icons::SCISSORS),
             ] {
                 let enabled = page == Page::Home || has_doc;
                 let selected = self.page == page && enabled;
@@ -682,6 +702,8 @@ impl LitestudioApp {
                     ("Ctrl+,", "Paramètres"),
                     ("V", "Orbite ↔ vol libre"),
                     ("F", "Recadrer sur la construction"),
+                    ("Clic molette / I", "Ajouter le bloc survolé aux blocs visibles (ou l'en retirer)"),
+                    ("Échap", "Annuler le choix d'un bloc dans la vue 3D"),
                     ("1 2 3 4", "Vue isométrique, dessus, face, côté"),
                     ("Page préc. / suiv.", "Vue par couche : monter / descendre"),
                     ("ZQSD / WASD", "Vol libre : se déplacer"),
@@ -818,11 +840,17 @@ impl eframe::App for LitestudioApp {
             }
             let Some(doc) = cx.doc else { return };
             let view = doc.shown();
+            let diagonal = view.world.bounds().map_or(64.0, |b| b.size().as_vec3().length());
+            cx.viewport.settings.fog_density =
+                if cx.settings.fog { litestudio_render::RenderSettings::fog_for_size(diagonal) } else { 0.0 };
             cx.viewport.set_filter(&ctx, view, cx.filters.to_filter());
             let response = cx.viewport.show(ui, cx.gpu, view);
             toolbar = Some((response.rect, view.world.bounds(), doc.preview.as_ref().map(|p| p.label.clone())));
         });
         let viewport_rect = toolbar.as_ref().map(|t| t.0);
+        if let Some(h) = self.viewport.middle_clicked.take() {
+            self.toggle_hovered_type(h.state);
+        }
         if let Some((rect, bounds, preview)) = toolbar {
             egui::Area::new(egui::Id::unique("viewport-toolbar"))
                 .fixed_pos(rect.min)

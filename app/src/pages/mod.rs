@@ -15,7 +15,7 @@ use std::sync::Arc;
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use litestudio_mesh::VisibilityFilter;
-use litestudio_schematic::{BlockBox, Structure};
+use litestudio_schematic::{BlockBox, BlockState, Structure};
 
 pub use inspect::InspectTool;
 pub use progress::ProgressTool;
@@ -46,7 +46,7 @@ impl Page {
             Page::Home => "Accueil",
             Page::Inspect => "Inspecteur",
             Page::Replace => "Remplacer et simplifier",
-            Page::Prune => "Nettoyage intelligent",
+            Page::Prune => "Nettoyer",
             Page::Split => "Découpage survie",
             Page::Progress => "Avancement",
         }
@@ -111,7 +111,31 @@ impl ViewFilters {
         }
     }
 
+    /// Label of the filter entry showing every state of block `id`.
+    pub fn block_type_label(id: &str) -> String {
+        format!("Bloc {}", id.split_once(':').map_or(id, |(_, n)| n))
+    }
+
+    /// Show only block type `id` (every state of it) too, or stop showing it.
+    /// Returns true when it is now shown.
+    pub fn toggle_block_type(&mut self, palette: &[BlockState], id: &str) -> bool {
+        let label = Self::block_type_label(id);
+        if let Some(i) = self.blocks.iter().position(|(l, _)| *l == label) {
+            self.blocks.remove(i);
+            return false;
+        }
+        let mask: Vec<bool> = palette.iter().map(|b| b.id() == id).collect();
+        self.blocks.push((label, mask.into()));
+        true
+    }
+
+    pub fn shows_block_type(&self, id: &str) -> bool {
+        let label = Self::block_type_label(id);
+        self.blocks.iter().any(|(l, _)| *l == label)
+    }
+
     /// Add the block entry `label`, or remove it if present.
+    #[cfg(test)]
     pub fn toggle_blocks(&mut self, label: &str, mask: Arc<[bool]>) {
         if let Some(i) = self.blocks.iter().position(|(l, _)| l == label) {
             self.blocks.remove(i);
