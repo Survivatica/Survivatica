@@ -26,7 +26,8 @@ pub fn block_tint(state: &BlockState) -> Option<[u8; 3]> {
         "lily_pad" => LILY_PAD,
         "attached_melon_stem" | "attached_pumpkin_stem" => ATTACHED_STEM,
         "melon_stem" | "pumpkin_stem" => {
-            let age: u32 = state.prop("age").and_then(|a| a.parse().ok()).unwrap_or(7);
+            // Stems grow from 0 to 7: clamp, or the green channel underflows.
+            let age: u32 = state.prop("age").and_then(|a| a.parse::<u32>().ok()).unwrap_or(7).min(7);
             [(age * 32).min(255) as u8, (255 - age * 8) as u8, (age * 4) as u8]
         }
         "redstone_wire" => redstone(state.prop("power").and_then(|p| p.parse().ok()).unwrap_or(0)),
@@ -80,6 +81,11 @@ mod tests {
         assert_eq!(block_tint(&BlockState::simple("stone")), None);
         assert_eq!(redstone(0), [76, 0, 0]);
         assert_eq!(redstone(15), [255, 50, 0]); // vanilla truncates like Mth.color
+        let stem = |age: &str| block_tint(&BlockState::new("minecraft:pumpkin_stem", [("age", age)]));
+        assert_eq!(stem("0"), Some([0, 255, 0]));
+        assert_eq!(stem("7"), Some([224, 199, 28]));
+        assert_eq!(stem("99"), stem("7"), "out-of-range age is clamped");
+        assert_eq!(stem("4000000000"), stem("7"));
         let mut t = TintTable::default();
         assert_eq!((t.index([255; 3]), t.index(GRASS), t.index(GRASS), t.index(WATER)), (0, 1, 1, 2));
     }

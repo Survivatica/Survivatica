@@ -59,7 +59,10 @@ pub struct ProgressTool {
     compare_job: Option<(Key, Job<Comparison>)>,
     result: Option<(Key, Arc<Comparison>)>,
     preview: bool,
-    export_dialog: Option<Job<Option<PathBuf>>>,
+    /// Inputs (and "keep wrong blocks") of the preview last sent to the viewer.
+    shown: Option<(Key, bool)>,
+    /// The remaining structure being exported, taken when the dialog opened.
+    export_dialog: Option<(Arc<Structure>, Job<Option<PathBuf>>)>,
     export_write: Option<Job<PathBuf>>,
 }
 
@@ -77,6 +80,7 @@ impl Default for ProgressTool {
             compare_job: None,
             result: None,
             preview: false,
+            shown: None,
             export_dialog: None,
             export_write: None,
         }
@@ -98,17 +102,32 @@ impl ProgressTool {
         CompareOptions { ignore: self.mode.filter() }
     }
 
-    fn remaining(&self, base: &Structure) -> Option<Structure> {
-        let (_, cmp) = self.result.as_ref()?;
-        Some(remaining_structure(base, cmp, self.include_wrong))
+    /// Inputs of the comparison the page should show now.
+    fn current_key(&self, revision: u64) -> Option<Key> {
+        Some(Key { revision, transform: self.transform?, mode: self.mode })
     }
 
-    /// Wrong blocks as red boxes, while the comparison is shown.
+    /// The comparison, only if it matches the current document, alignment
+    /// and mode (an older one would act on other blocks).
+    fn current(&self, revision: u64) -> Option<&Arc<Comparison>> {
+        let key = self.current_key(revision)?;
+        self.result.as_ref().filter(|(k, _)| *k == key).map(|(_, c)| c)
+    }
+
+    fn remaining(&self, base: &Structure, revision: u64) -> Option<Structure> {
+        Some(remaining_structure(base, self.current(revision)?, self.include_wrong))
+    }
+
+    /// Called every frame whatever the page: background jobs go on.
+    pub fn tick(&mut self, cx: &mut PageContext) {
+        self.poll(cx);
+    }
+
+    /// Wrong blocks as red boxes, while our preview is shown.
     pub fn overlays(&self, cx: &PageContext) -> Vec<OverlayBox> {
-        let (Some(doc), Some((key, cmp))) = (cx.doc, &self.result) else { return Vec::new() };
-        if !self.preview || doc.revision != key.revision {
-            return Vec::new();
-        }
+        let Some(doc) = cx.doc else { return Vec::new() };
+        let ours = doc.preview.as_ref().is_some_and(|p| p.label == PREVIEW_LABEL);
+        let Some(cmp) = self.current(doc.revision).filter(|_| self.preview && ours) else { return Vec::new() };
         let base = doc.structure();
         cmp.wrong
             .iter()
@@ -171,17 +190,12 @@ impl ProgressTool {
                 self.compare_job = Some((key, job));
             }
         }
-        if let Some(r) = self.export_dialog.as_mut().and_then(Job::poll) {
-            self.export_dialog = None;
-            if let (Ok(Some(path)), Some(remaining)) = (r, self.remaining(doc.structure())) {
+        if let Some(r) = self.export_dialog.as_mut().and_then(|(_, j)| j.poll()) {
+            let (remaining, _) = self.export_dialog.take().expect("polled above");
+            if let Ok(Some(path)) = r {
                 let names: Vec<String> = doc.regions.iter().map(|r| r.name.clone()).collect();
                 self.export_write = Some(Job::spawn("Export du reste", &cx.ctx, move |_| {
-                    let path = if path.extension().is_none() { path.with_extension("litematic") } else { path };
-                    let regions = remaining.source_output_regions(&names);
-                    let lit =
-                        remaining.to_litematic(&regions, remaining.metadata.clone()).map_err(|e| e.to_string())?;
-                    lit.write(&path).map_err(|e| e.to_string())?;
-                    Ok(path)
+                    crate::document::write_litematic(&remaining, &names, path, false)
                 }));
             }
         }
@@ -206,7 +220,6 @@ impl ProgressTool {
     }
 
     pub fn panel(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
-        self.poll(cx);
         let Some(doc) = cx.doc else { return };
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.label(
@@ -297,8 +310,11 @@ impl ProgressTool {
                     });
                     return;
                 };
-                if key.revision != doc.revision {
-                    ui.label(RichText::new("Mise à jour…").color(color::TEXT_DIM));
+                if Some(*key) != self.current_key(doc.revision) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Mise à jour…").color(color::TEXT_DIM));
+                    });
                 }
                 let s = &cmp.stats;
                 ui.add_space(4.0);
@@ -323,22 +339,12 @@ impl ProgressTool {
                     .on_hover_text("Ils devront être cassés puis reposés correctement.");
             });
 
-            // 4. Actions
-            let Some((key, cmp)) = self.result.clone() else { return };
-            if key.revision != doc.revision {
-                return;
-            }
+            // 4. Actions, only on a comparison of the current inputs.
+            let Some(cmp) = self.current(doc.revision).cloned() else { return };
             ui.add_space(12.0);
-            let previewing = doc.preview.as_ref().is_some_and(|p| p.label == PREVIEW_LABEL);
-            if ui.toggle_value(&mut self.preview, format!("{}  Aperçu du reste à construire", icons::EYE)).changed() {
-                if self.preview && !previewing {
-                    if let Some(rest) = self.remaining(doc.structure()) {
-                        cx.push(Action::Preview(Some((PREVIEW_LABEL.to_owned(), Arc::new(rest)))));
-                    }
-                } else if !self.preview && previewing {
-                    cx.push(Action::Preview(None));
-                }
-            }
+            ui.add_enabled_ui(!cx.busy, |ui| {
+                ui.toggle_value(&mut self.preview, format!("{}  Aperçu du reste à construire", icons::EYE));
+            });
             if self.preview && cmp.wrong.len() > MAX_WRONG_BOXES {
                 ui.label(RichText::new(format!("Les {MAX_WRONG_BOXES} premiers blocs faux sont encadrés en rouge.")).color(color::TEXT_FAINT).size(12.0));
             } else if self.preview && !cmp.wrong.is_empty() {
@@ -346,24 +352,56 @@ impl ProgressTool {
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if theme::primary_button(ui, format!("{}  Garder seulement le reste", icons::CHECKS))
-                    .on_hover_text("Remplace la schematic par ce qu'il reste à construire (annulable). Tu peux ensuite la découper.")
-                    .clicked()
-                    && let Some(rest) = self.remaining(doc.structure())
+                ui.add_enabled_ui(!cx.busy, |ui| {
+                    if theme::primary_button(ui, format!("{}  Garder seulement le reste", icons::CHECKS))
+                        .on_hover_text("Remplace la schematic par ce qu'il reste à construire (annulable). Tu peux ensuite la découper.")
+                        .clicked()
+                        && let Some(rest) = self.remaining(doc.structure(), doc.revision)
+                    {
+                        let label = format!("Retiré les blocs déjà construits ({})", format_count(cmp.stats.built as u64));
+                        cx.push(Action::Edit { label, structure: Arc::new(rest) });
+                        self.preview = false;
+                        self.shown = None;
+                    }
+                });
+                if ui.add_enabled(self.export_dialog.is_none() && self.export_write.is_none(), egui::Button::new(format!("{}  Exporter le reste…", icons::FLOPPY_DISK))).clicked()
+                    && let Some(rest) = self.remaining(doc.structure(), doc.revision)
                 {
-                    let label = format!("Retiré les blocs déjà construits ({})", format_count(cmp.stats.built as u64));
-                    cx.push(Action::Edit { label, structure: Arc::new(rest) });
-                    self.preview = false;
-                }
-                if ui.add_enabled(self.export_dialog.is_none() && self.export_write.is_none(), egui::Button::new(format!("{}  Exporter le reste…", icons::FLOPPY_DISK))).clicked() {
                     let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.export_dialog = Some(dialogs::save_schematic(&cx.ctx, format!("{stem}_reste.litematic")));
+                    let dialog = dialogs::save_schematic(&cx.ctx, format!("{stem}_reste.litematic"));
+                    self.export_dialog = Some((Arc::new(rest), dialog));
                 }
             });
         });
-        // Leaving the tool or another preview took over: forget our toggle.
-        if self.preview && !doc.preview.as_ref().is_some_and(|p| p.label == PREVIEW_LABEL) && !cx.busy {
+        self.sync_preview(cx);
+    }
+
+    /// Keep the viewer's "rest to build" preview in line with the toggle and
+    /// the current comparison (alignment, mode, "keep wrong blocks").
+    fn sync_preview(&mut self, cx: &mut PageContext) {
+        let Some(doc) = cx.doc else { return };
+        let ours = doc.preview.as_ref().is_some_and(|p| p.label == PREVIEW_LABEL);
+        // Closed from the banner, or another preview took over.
+        if self.shown.is_some() && !ours && !cx.busy {
             self.preview = false;
+            self.shown = None;
+        }
+        if cx.busy {
+            return;
+        }
+        let want = self.current_key(doc.revision).filter(|_| self.preview && self.current(doc.revision).is_some());
+        match want {
+            Some(key) if self.shown != Some((key, self.include_wrong)) => {
+                if let Some(rest) = self.remaining(doc.structure(), doc.revision) {
+                    cx.push(Action::Preview(Some((PREVIEW_LABEL.to_owned(), Arc::new(rest)))));
+                    self.shown = Some((key, self.include_wrong));
+                }
+            }
+            None if !self.preview && ours => {
+                cx.push(Action::Preview(None));
+                self.shown = None;
+            }
+            _ => {}
         }
     }
 }

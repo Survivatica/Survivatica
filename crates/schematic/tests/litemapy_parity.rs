@@ -1,6 +1,6 @@
 //! The Rust reader must see exactly what Litemapy (the Python reference) sees
-//! in the sample schematics. Digests were produced by
-//! `prototype/python` + Litemapy 0.11 (see fixtures/litemapy_digests.json).
+//! in the sample schematics. The digests in fixtures/litemapy_digests.json
+//! were produced once with Litemapy 0.11 (sorted `x,y,z,state` rows, SHA-256).
 
 use std::path::PathBuf;
 

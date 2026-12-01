@@ -25,7 +25,10 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, WgpuSetup, WgpuSetupCreateNew, wgpu};
 
 fn main() -> eframe::Result {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,litestudio=info")).init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("warn,survivatica=info,litestudio=info"),
+    )
+    .init();
     branding::migrate_storage();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

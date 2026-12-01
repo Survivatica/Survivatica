@@ -166,13 +166,20 @@ const GRAVITY: &[&str] = &[
     "pointed_dripstone",
 ];
 
-pub(crate) fn name(id: &str) -> &str {
-    id.split_once(':').map_or(id, |(_, n)| n)
+/// Name of a vanilla block id (`minecraft:stone`, or a bare `stone`); None
+/// for other namespaces (`mymod:stone` is not vanilla stone).
+pub(crate) fn vanilla_name(id: &str) -> Option<&str> {
+    match id.split_once(':') {
+        Some(("minecraft", n)) => Some(n),
+        Some(_) => None,
+        None => Some(id),
+    }
 }
 
 /// Functional, unobtainable or fragile (coral dies out of water) blocks.
+/// Blocks of other namespaces (mods) are unknown, so treated as functional.
 pub fn is_functional(id: &str) -> bool {
-    let n = name(id);
+    let Some(n) = vanilla_name(id) else { return true };
     FUNCTIONAL.contains(&n)
         || n.starts_with("infested_")
         || n.contains("shulker_box")
@@ -182,7 +189,7 @@ pub fn is_functional(id: &str) -> bool {
 }
 
 pub fn has_gravity(id: &str) -> bool {
-    let n = name(id);
+    let Some(n) = vanilla_name(id) else { return false };
     GRAVITY.contains(&n) || n.ends_with("_concrete_powder")
 }
 
@@ -203,20 +210,29 @@ pub struct Class {
 }
 
 impl Class {
+    /// Class of a block id. Blocks outside the `minecraft` namespace (mods)
+    /// are unknown: functional, of form `Other`, never replaced or used.
     pub fn of(id: &str) -> Self {
-        let n = name(id);
-        let def = BlockCatalog::embedded().get(n);
+        let n = vanilla_name(id);
+        let def = n.and_then(|n| BlockCatalog::embedded().get(n));
         let traits = def.map(|d| d.traits).unwrap_or_default();
         let functional = def.is_none() || is_functional(id);
-        let form = SUFFIXES.iter().find(|(s, _)| n.ends_with(s)).map(|&(_, f)| f).unwrap_or(if n == "moss_carpet" {
-            Form::Carpet
-        } else if traits.is_opaque_cube() {
-            if def.is_some_and(|d| d.properties.iter().any(|p| p.name == "axis")) { Form::Pillar } else { Form::Cube }
-        } else if traits.is_clear_cube() {
-            Form::ClearCube
-        } else {
-            Form::Other
-        });
+        let form = match n {
+            None => Form::Other,
+            Some(n) => {
+                SUFFIXES.iter().find(|(s, _)| n.ends_with(s)).map(|&(_, f)| f).unwrap_or(if traits.is_opaque_cube() {
+                    if def.is_some_and(|d| d.properties.iter().any(|p| p.name == "axis")) {
+                        Form::Pillar
+                    } else {
+                        Form::Cube
+                    }
+                } else if traits.is_clear_cube() {
+                    Form::ClearCube
+                } else {
+                    Form::Other
+                })
+            }
+        };
         Self { form, tool: traits.tool, light: traits.emit_light > 0, gravity: has_gravity(id), functional }
     }
 
@@ -254,6 +270,7 @@ mod tests {
         assert_eq!(Class::of("minecraft:cobblestone_wall").form, Form::Wall);
         assert_eq!(Class::of("minecraft:white_stained_glass_pane").form, Form::Pane);
         assert_eq!(Class::of("minecraft:moss_carpet").form, Form::Carpet);
+        assert_eq!(Class::of("minecraft:pale_moss_carpet").form, Form::Carpet);
         assert_eq!(Class::of("minecraft:candle").form, Form::Candle);
         assert_eq!(Class::of("minecraft:torch").form, Form::Other);
         assert_eq!(Class::of("minecraft:oak_fence_gate").form, Form::FenceGate);
@@ -274,5 +291,18 @@ mod tests {
         assert!(!Class::of("oak_log").accepts(&Class::of("podzol")), "pillar vs cube");
         assert!(stone.penalty(&Class::of("dirt")) > 0.0);
         assert_eq!(stone.penalty(&Class::of("andesite")), 0.0);
+        assert!(Class::of("minecraft:stone").substitutable(), "explicit vanilla namespace");
+    }
+
+    #[test]
+    fn other_namespaces_are_unknown() {
+        let modded = Class::of("mymod:stone");
+        assert!(modded.functional && !modded.substitutable());
+        assert_eq!(modded.form, Form::Other);
+        assert!(!Class::of("stone").accepts(&modded), "never a substitute");
+        assert!(!Class::of("mymod:oak_stairs").substitutable());
+        assert!(is_functional("mymod:stone"));
+        assert!(!has_gravity("mymod:sand"));
+        assert!(has_gravity("minecraft:sand"));
     }
 }

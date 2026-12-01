@@ -173,7 +173,7 @@ crates/
   render/                 renderer wgpu : quads lus dans le shader, texture array, pools paginés
 branding/                 logo (SVG, PNG, ICO), généré par l'exemple `logo`
 packaging/linux/          entrée de menu et script d'installation
-prototype/python/         prototype d'origine (Litemapy), oracle de validation
+tools/                    régénération des données Minecraft (minecraft-data)
 ```
 
 Les crates ne dépendent pas d'egui et se testent sans fenêtre. Seul `assets` lit les ressources Mojang, et seulement à l'exécution. Les crates gardent le préfixe historique `litestudio-`.
@@ -232,7 +232,9 @@ Avec `LITESTUDIO_ASSETS=chemin/vers/client.jar`, les outils de rendu utilisent l
 <details>
 <summary><b>Branches et versions</b></summary>
 
-`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. La CI (tests, clippy, exécutables Windows et Linux) tourne sur `main`, `dev` et les pull requests. Pour publier une version : `git tag v0.2.0 && git push origin v0.2.0`, les exécutables sont attachés à la Release.
+`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. La CI (format, clippy, tests, exécutables Windows et Linux) tourne sur `main`, `dev` et les pull requests.
+
+**Publier une version** : change `version` dans `[workspace.package]` du `Cargo.toml` (par exemple `0.2.0`) sur `dev`, puis fusionne `dev` dans `main`. Sur `main`, la CI crée alors le tag `v0.2.0` et une Release GitHub avec `Survivatica.exe`, l'archive Linux et des notes générées à partir des pull requests. Tant que la version ne change pas, aucune nouvelle Release n'est publiée.
 
 </details>
 

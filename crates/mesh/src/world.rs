@@ -171,11 +171,22 @@ impl VoxelWorld {
         let mut cell = origin.floor().as_ivec3();
         let step = dir.signum().as_ivec3();
         let inv = dir.recip().abs();
-        let next_boundary = |o: f32, d: f32, c: i32| if d > 0.0 { c as f32 + 1.0 - o } else { o - c as f32 };
+        // Ray parameter of the first boundary crossed on one axis; never for
+        // an axis the ray does not move along (0 × ∞ would be NaN when the
+        // origin lies exactly on a boundary, and NaN never wins a comparison).
+        let first_crossing = |o: f32, d: f32, c: i32, inv: f32| {
+            if d == 0.0 {
+                f32::INFINITY
+            } else if d > 0.0 {
+                (c as f32 + 1.0 - o) * inv
+            } else {
+                (o - c as f32) * inv
+            }
+        };
         let mut t_max = glam::Vec3::new(
-            next_boundary(origin.x, dir.x, cell.x) * inv.x,
-            next_boundary(origin.y, dir.y, cell.y) * inv.y,
-            next_boundary(origin.z, dir.z, cell.z) * inv.z,
+            first_crossing(origin.x, dir.x, cell.x, inv.x),
+            first_crossing(origin.y, dir.y, cell.y, inv.y),
+            first_crossing(origin.z, dir.z, cell.z, inv.z),
         );
         let mut normal = IVec3::ZERO;
         let mut t = 0.0;

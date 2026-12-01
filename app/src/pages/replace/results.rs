@@ -187,12 +187,12 @@ impl ReplacePage {
         let plan = &self.plan;
         let overrides = &self.config.overrides;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if !show_done {
-            } else if rows.is_empty() {
+            // "À vérifier" / "Blocs spéciaux" alone skip the settled rows.
+            if show_done && rows.is_empty() {
                 if view == View::All && issues.is_empty() && special.is_empty() {
                     empty_state(ui, self.config.any_rule() || !overrides.is_empty());
                 }
-            } else if self.by_target {
+            } else if show_done && self.by_target {
                 for (target, total, members) in plan.result() {
                     let members: Vec<usize> = members.into_iter().filter(|i| rows.contains(i)).collect();
                     if members.is_empty() {
@@ -212,7 +212,7 @@ impl ReplacePage {
                     }
                     ui.add_space(8.0);
                 }
-            } else {
+            } else if show_done {
                 for &i in &rows {
                     change_row(
                         ui,

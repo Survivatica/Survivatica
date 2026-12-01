@@ -106,7 +106,7 @@ impl SplitTool {
     }
 
     #[cfg(test)]
-    pub fn set_capacity(&mut self, capacity: u32) {
+    pub fn set_capacity_for_test(&mut self, capacity: u32) {
         self.capacity = capacity;
     }
 
@@ -282,7 +282,9 @@ impl SplitTool {
     /// Pinned at the bottom, on one row: split, then export.
     fn actions_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(self.job.is_none() && !cx.busy, |ui| {
+            // Not while an export of the current result is being chosen or written.
+            let exporting = self.dialog.is_some() || self.writing.is_some();
+            ui.add_enabled_ui(self.job.is_none() && !cx.busy && !exporting, |ui| {
                 let label = if self.outcome.is_some() { "Redécouper" } else { "Découper" };
                 if theme::primary_button(ui, format!("{}  {label}", icons::SCISSORS)).clicked() {
                     self.start(cx);
@@ -601,7 +603,7 @@ impl SplitTool {
                             ui.horizontal(|ui| {
                                 let icon = cx.resources.icons.get(&IconKey::Item(m.item_id.clone()));
                                 theme::block_icon(ui, icon.as_ref(), [128; 3], 20.0);
-                                ui.label(m.item_id.trim_start_matches("minecraft:"));
+                                ui.label(super::short_id(&m.item_id));
                             });
                             ui.label(format_count(m.quantity)).on_hover_text(stacks_text(m));
                             ui.label(RichText::new(format!("{} slots", m.slots())).color(color::TEXT_DIM));
@@ -679,7 +681,7 @@ fn stacks_text(m: &MaterialLine) -> String {
 fn material_list_text(title: &str, materials: &[MaterialLine]) -> String {
     let mut s = format!("{title}\n");
     for m in materials {
-        s.push_str(&format!("{}\t{}\t{}\n", m.item_id.trim_start_matches("minecraft:"), m.quantity, stacks_text(m)));
+        s.push_str(&format!("{}\t{}\t{}\n", super::short_id(&m.item_id), m.quantity, stacks_text(m)));
     }
     s
 }

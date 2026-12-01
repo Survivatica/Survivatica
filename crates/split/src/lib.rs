@@ -1,6 +1,6 @@
 //! Split a schematic into build regions that each fit in N shulker boxes.
 //!
-//! Port of the Python prototype (`prototype/python/src/litesplit/partition.py`):
+//! Algorithm (first written as a Python prototype, now removed):
 //!
 //! 1. **Guillotine partition into disjoint boxes.** The bounding box is cut
 //!    recursively by axis-aligned planes, so every region is a box, regions
@@ -21,7 +21,7 @@
 //!
 //!    **Sectors** (default) penalise horizontal cuts: a region is a piece of
 //!    the map from the ground up, so everything in it can be reached on foot
-//!    while building. **Floors** prefer horizontal cuts (the prototype's
+//!    while building. **Floors** prefer horizontal cuts (the original
 //!    behaviour): regions are layers that can span the whole map.
 //! 3. **Merge pass**: neighbours sharing a full face that still fit are merged.
 //! 4. **Multi-start** over several `fill` targets (in parallel); fewest regions
@@ -29,10 +29,12 @@
 //! 5. **Build order**: never build a region before one below it with an
 //!    overlapping footprint; otherwise go to the nearest buildable region.
 //! 6. **Floating islands**: groups of blocks of a region touching neither the
-//!    bottom of the schematic nor a region built before (they need
-//!    scaffolding) are reported per region.
+//!    ground (the layer of the lowest block) nor a region built before (they
+//!    need scaffolding) are reported per region.
 //!
 //! Cost: O(N log R) for N blocks and R regions, plus O(R²) for merge/order.
+//! Memory also grows with the volume of the bounding box (dense occupancy
+//! grids), which is capped by [`MAX_SPLIT_VOLUME`].
 
 mod order;
 mod output;
@@ -61,6 +63,10 @@ pub enum RegionShape {
     /// Horizontal layers, possibly spanning the whole map.
     Floors,
 }
+
+/// Largest bounding box (in cells, air included) [`split`] accepts: its
+/// occupancy grids take about 6 bytes per cell.
+pub const MAX_SPLIT_VOLUME: u64 = 1 << 30;
 
 /// Penalty of a horizontal cut with [`RegionShape::Sectors`] (larger than
 /// every quality term, smaller than one region).
@@ -110,10 +116,18 @@ pub enum SplitError {
     Cancelled,
     #[error("the schematic contains no blocks")]
     Empty,
-    #[error("capacity must be at least 2 slots (got {0}): a single block can cost 2 items")]
+    #[error("capacity must be at least 2 slots (got {0}): a single block can need 2 slots")]
     CapacityTooSmall(u32),
     #[error("at least one fill target is required")]
     NoFillTarget,
+    #[error("fill targets must be greater than 0 and at most 1 (got {0})")]
+    InvalidFillTarget(f32),
+    #[error("the maximum span must be at least 1 block")]
+    InvalidMaxSpan,
+    #[error("the schematic spans {}x{}x{} blocks, too large to split (at most {MAX_SPLIT_VOLUME} cells)", .0.x, .0.y, .0.z)]
+    TooLarge(IVec3),
+    #[error("a single block at {at} needs {slots} slots, more than the capacity of {capacity}")]
+    BlockOverCapacity { at: IVec3, slots: u64, capacity: u32 },
     #[error(transparent)]
     Schematic(#[from] litestudio_schematic::Error),
 }
@@ -127,8 +141,8 @@ pub struct SplitRegion {
     pub bounds: BlockBox,
     /// Bounds of the blocks actually present.
     pub content: Option<BlockBox>,
-    /// Bounds of each floating island: blocks touching neither the bottom of
-    /// the schematic nor a region built before (scaffolding needed).
+    /// Bounds of each floating island: blocks touching neither the ground
+    /// (the lowest block's layer) nor a region built before (scaffolding needed).
     pub islands: Vec<BlockBox>,
     /// Indices into `Structure::positions/states`, sorted.
     pub blocks: Vec<u32>,
@@ -179,16 +193,14 @@ pub fn split(
     progress: &dyn Fn(f32),
     cancel: &AtomicBool,
 ) -> Result<SplitResult, SplitError> {
-    if params.capacity < 2 {
-        return Err(SplitError::CapacityTooSmall(params.capacity));
-    }
-    if params.fill_targets.is_empty() {
-        return Err(SplitError::NoFillTarget);
-    }
+    validate(params)?;
     let root = match (structure.block_count(), structure.bounds()) {
         (0, _) | (_, None) => return Err(SplitError::Empty),
         (_, Some(b)) => b,
     };
+    if root.volume() > MAX_SPLIT_VOLUME {
+        return Err(SplitError::TooLarge(root.size()));
+    }
     let table = MaterialTable::build(&structure.palette, resolver);
     let done = AtomicU64::new(0);
     let grid = Grid::new(root, &structure.positions);
@@ -249,7 +261,8 @@ pub fn split(
         })
         .collect();
 
-    let islands = floating_islands(structure, &regions_blocks(&regions), &grid);
+    let ground = structure.content_bounds().map_or(root.min.y, |c| c.min.y);
+    let islands = floating_islands(structure, &regions_blocks(&regions), &grid, ground);
     for (region, islands) in regions.iter_mut().zip(islands) {
         region.islands = islands;
     }
@@ -264,6 +277,24 @@ pub fn split(
         fill_target: params.fill_targets[best_i],
         tried,
     })
+}
+
+/// Reject parameters the partitioner cannot work with.
+fn validate(params: &PartitionParams) -> Result<(), SplitError> {
+    if params.capacity < 2 {
+        return Err(SplitError::CapacityTooSmall(params.capacity));
+    }
+    if params.fill_targets.is_empty() {
+        return Err(SplitError::NoFillTarget);
+    }
+    // Written so that NaN is rejected too.
+    if let Some(&bad) = params.fill_targets.iter().find(|&&f| !(f > 0.0 && f <= 1.0)) {
+        return Err(SplitError::InvalidFillTarget(bad));
+    }
+    if params.max_span == Some(0) {
+        return Err(SplitError::InvalidMaxSpan);
+    }
+    Ok(())
 }
 
 fn regions_blocks(regions: &[SplitRegion]) -> Vec<&[u32]> {
@@ -298,9 +329,9 @@ impl Grid {
 }
 
 /// Floating islands of every region (in build order): bounds of the groups
-/// of blocks (26 neighbours) touching neither the bottom of the schematic
-/// nor a block of an earlier region.
-fn floating_islands(structure: &Structure, regions: &[&[u32]], grid: &Grid) -> Vec<Vec<BlockBox>> {
+/// of blocks (26 neighbours) touching neither the ground (layer `ground`, the
+/// lowest block's) nor a block of an earlier region.
+fn floating_islands(structure: &Structure, regions: &[&[u32]], grid: &Grid, ground: i32) -> Vec<Vec<BlockBox>> {
     let b = grid.bounds;
     // Build step + 1 of every cell holding a block.
     let mut step = vec![0u32; grid.cells.len()];
@@ -324,7 +355,7 @@ fn floating_islands(structure: &Structure, regions: &[&[u32]], grid: &Grid) -> V
             stack.push(start);
             let (mut grounded, mut lo, mut hi) = (false, start, start);
             while let Some(p) = stack.pop() {
-                grounded |= p.y == b.min.y;
+                grounded |= p.y == ground;
                 lo = lo.min(p);
                 hi = hi.max(p);
                 for d in NEIGHBOURS_26 {

@@ -21,7 +21,7 @@ use litestudio_schematic::Structure;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::compare::{CompareOptions, canonical_palettes, pos_key, position_index};
+use crate::compare::{CompareOptions, canonical_base, canonical_progress, pos_key, position_index};
 use crate::filter::{AIR, Interner};
 use crate::transform::Transform;
 
@@ -67,13 +67,12 @@ pub fn find_alignment(
         return Vec::new();
     }
     let mut interner = Interner::default();
-    let mut base_canon = Vec::new();
+    // The base palette does not depend on the orientation: canonicalise it once.
+    let base_canon = canonical_base(base, options.ignore, &mut interner);
     let orientations: Vec<Orientation> = Transform::orientations()
         .map(|(rotation, mirror)| {
             let transform = Transform::new(rotation, mirror, IVec3::ZERO);
-            let (b, p) = canonical_palettes(base, progress, &transform, options.ignore, &mut interner);
-            base_canon = b;
-            Orientation { transform, canon: p }
+            Orientation { transform, canon: canonical_progress(progress, &transform, options.ignore, &mut interner) }
         })
         .collect();
     let n_canon = interner.len();
@@ -151,7 +150,7 @@ pub fn find_alignment(
         })
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.offset.to_array().cmp(&b.1.offset.to_array())));
-    ranked.dedup_by_key(|(_, t)| *t);
+    dedupe_transforms(&mut ranked);
     ranked.truncate(MAX_CANDIDATES);
     if cancel.load(Ordering::Relaxed) {
         return Vec::new();
@@ -169,6 +168,20 @@ pub fn find_alignment(
         .collect();
     out.sort_by_key(|c| std::cmp::Reverse(c.matches));
     out
+}
+
+/// Keep the first occurrence of every transform, wherever the duplicates are
+/// (refinement can bring several candidates to the same transform, and other
+/// orientations with the same count and offset can sort between them).
+fn dedupe_transforms(ranked: &mut Vec<(usize, Transform)>) {
+    let mut seen: Vec<Transform> = Vec::with_capacity(ranked.len());
+    ranked.retain(|&(_, t)| {
+        let new = !seen.contains(&t);
+        if new {
+            seen.push(t);
+        }
+        new
+    });
 }
 
 /// Hough voting for one orientation: the most voted translations.
@@ -233,4 +246,19 @@ fn vote(
     best.truncate(k);
     best.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.to_array().cmp(&b.1.to_array())));
     best.into_iter().map(|(_, off)| off).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transform::{Mirror, Rotation};
+
+    #[test]
+    fn dedupe_removes_non_consecutive_duplicates() {
+        let a = Transform::new(Rotation::R0, Mirror::None, IVec3::X);
+        let b = Transform::new(Rotation::R180, Mirror::None, IVec3::X);
+        let mut ranked = vec![(5, a), (5, b), (5, a), (4, b)];
+        dedupe_transforms(&mut ranked);
+        assert_eq!(ranked, vec![(5, a), (5, b)]);
+    }
 }

@@ -403,7 +403,9 @@ impl Renderer {
         frame: &FrameParams,
     ) {
         let size = frame.size.max(UVec2::ONE);
-        self.ensure_targets(device, size);
+        // Huge viewports render at the device's largest texture size and are
+        // stretched by `paint`; the aspect ratio stays the viewport's.
+        self.ensure_targets(device, target_size(size, device.limits().max_texture_dimension_2d));
         self.ensure_buffers(device, queue);
         let aspect = size.x as f32 / size.y as f32;
         let view_proj = frame.camera.view_proj(aspect);
@@ -482,6 +484,12 @@ impl Renderer {
     }
 }
 
+/// Offscreen target size for a viewport of `size`, each side clamped to
+/// `1..=max_dim` (larger textures fail wgpu validation).
+fn target_size(size: UVec2, max_dim: u32) -> UVec2 {
+    size.clamp(UVec2::ONE, UVec2::splat(max_dim.max(1)))
+}
+
 /// Which face groups of a chunk can be seen from `eye` (see `litestudio_mesh::model::Dir`).
 fn face_group_visibility(eye: Vec3, min: Vec3, max: Vec3) -> [bool; FACE_GROUPS] {
     [eye.x > min.x, eye.x < max.x, eye.y > min.y, eye.y < max.y, eye.z > min.z, eye.z < max.z, true]
@@ -497,5 +505,13 @@ mod tests {
         assert_eq!(v, [true, false, true, true, true, true, true]);
         let inside = face_group_visibility(Vec3::splat(16.0), Vec3::ZERO, Vec3::splat(32.0));
         assert!(inside.iter().all(|&b| b));
+    }
+
+    #[test]
+    fn targets_fit_the_device() {
+        assert_eq!(target_size(UVec2::new(1920, 1080), 8192), UVec2::new(1920, 1080));
+        assert_eq!(target_size(UVec2::new(20000, 300), 8192), UVec2::new(8192, 300));
+        assert_eq!(target_size(UVec2::ZERO, 8192), UVec2::ONE);
+        assert_eq!(target_size(UVec2::new(5, 5), 0), UVec2::ONE);
     }
 }

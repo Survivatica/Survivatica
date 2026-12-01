@@ -257,3 +257,67 @@ fn synthetic_block(dx: i32, dy: i32, dz: i32) -> Structure {
         metadata: Default::default(),
     }
 }
+
+#[test]
+fn invalid_parameters_are_rejected() {
+    let s = synthetic_block(4, 2, 4);
+    let res = BlockItemResolver::default();
+    let never = AtomicBool::new(false);
+    let try_split = |p: PartitionParams| split(&s, &p, &res, &|_| {}, &never);
+    for fill in [0.0, -0.5, 1.01, f32::NAN, f32::INFINITY] {
+        let p = PartitionParams { fill_targets: vec![0.95, fill], ..Default::default() };
+        assert!(matches!(try_split(p), Err(SplitError::InvalidFillTarget(_))), "{fill}");
+    }
+    let p = PartitionParams { max_span: Some(0), ..Default::default() };
+    assert!(matches!(try_split(p), Err(SplitError::InvalidMaxSpan)));
+    let p = PartitionParams { fill_targets: vec![1.0], max_span: Some(1), capacity: 2, ..Default::default() };
+    assert!(try_split(p).is_ok());
+    assert!(SplitError::CapacityTooSmall(1).to_string().contains("2 slots"));
+}
+
+#[test]
+fn a_block_over_capacity_is_reported() {
+    // A potted plant needs 2 slots (pot + plant): more than a capacity of 1,
+    // which `split` refuses but the partitioner must not accept silently.
+    let mut s = synthetic_block(1, 1, 1);
+    s.palette.push(BlockState::simple("minecraft:potted_poppy"));
+    s.states[0] = 3;
+    let params = PartitionParams { capacity: 1, ..Default::default() };
+    let table = MaterialTable::build(&s.palette, &BlockItemResolver::default());
+    let root = s.bounds().unwrap();
+    let grid = Grid::new(root, &s.positions);
+    let ctx = partition::Ctx {
+        grid: &grid,
+        positions: &s.positions,
+        states: &s.states,
+        table: &table,
+        params: &params,
+        cancel: &AtomicBool::new(false),
+        done_blocks: &std::sync::atomic::AtomicU64::new(0),
+    };
+    let err = ctx.run(root, 0.95).err().expect("over capacity");
+    assert!(matches!(err, SplitError::BlockOverCapacity { at: IVec3::ZERO, slots: 2, capacity: 1 }), "{err}");
+}
+
+#[test]
+fn air_under_the_build_is_not_ground() {
+    // The selection starts 3 blocks below the lowest block: the build still
+    // stands on the ground.
+    let mut s = synthetic_block(32, 8, 32);
+    s.source_boxes = vec![litestudio_schematic::BlockBox::new(IVec3::new(0, -3, 0), IVec3::new(32, 12, 32))];
+    let r = run(&s, &PartitionParams { capacity: 27, ..Default::default() });
+    assert!(r.regions.len() > 2);
+    assert!(r.regions.iter().all(|reg| reg.islands.is_empty()), "nothing floats");
+}
+
+#[test]
+fn a_huge_bounding_box_is_rejected_before_allocating() {
+    let mut s = synthetic_block(1, 1, 1);
+    let far = IVec3::new(100_000, 0, 100_000);
+    s.positions.push(far);
+    s.states.push(1);
+    s.source_boxes.push(litestudio_schematic::BlockBox::new(far, far + IVec3::ONE));
+    let res = BlockItemResolver::default();
+    let err = split(&s, &PartitionParams::default(), &res, &|_| {}, &AtomicBool::new(false)).expect_err("too large");
+    assert!(matches!(err, SplitError::TooLarge(size) if size == IVec3::new(100_001, 5, 100_001)), "{err}");
+}

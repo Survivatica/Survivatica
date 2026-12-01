@@ -150,6 +150,59 @@ fn rare_blocks_can_merge_together() {
 }
 
 #[test]
+fn rare_merges_never_chain_past_the_similarity_limit() {
+    // Greys 30 apart: white → light grey and light grey → grey are each
+    // within the limit (OKLab ≈ 0.10), white → grey (≈ 0.20) is not.
+    let grey = |id: &str| match id {
+        "minecraft:white_wool" => [100; 3],
+        "minecraft:light_gray_wool" => [130; 3],
+        "minecraft:gray_wool" => [160; 3],
+        _ => [0, 255, 0],
+    };
+    let i = inv(&[("white_wool", 1), ("light_gray_wool", 2), ("gray_wool", 1000)]);
+    let c = Config {
+        rare: RareRule { enabled: true, threshold: 100, min_similarity: 0.7, merge_rare: true },
+        ..Config::default()
+    };
+    let p = compute(&i, &c, &grey);
+    for r in p.rows.iter().filter(|r| r.changed()) {
+        assert!(r.similarity.unwrap() >= 0.7, "{} → {:?} at {:?}", r.source, r.target, r.similarity);
+    }
+    assert_eq!(target(&p, "white_wool").as_deref(), Some("light_gray_wool"));
+    assert_eq!(target(&p, "light_gray_wool"), None, "moving would take white wool too far");
+    assert!(matches!(row(&p, "light_gray_wool").note, Some(Note::NoSimilar { .. })));
+
+    // Without the absorbed type, light grey moves to grey as before.
+    let p = compute(&inv(&[("light_gray_wool", 2), ("gray_wool", 1000)]), &c, &grey);
+    assert_eq!(target(&p, "light_gray_wool").as_deref(), Some("gray_wool"));
+}
+
+#[test]
+fn modded_blocks_are_never_replaced_nor_used() {
+    let i = vec![
+        ("mymod:stone".to_owned(), 3),
+        ("mymod:cracked_stone_bricks".to_owned(), 2),
+        ("minecraft:andesite".to_owned(), 5),
+        ("minecraft:stone".to_owned(), 5000),
+        ("mymod:granite".to_owned(), 9000),
+    ];
+    let mut c = Config {
+        rare: RareRule { enabled: true, threshold: 100, min_similarity: 0.0, merge_rare: true },
+        ..Config::default()
+    };
+    c.variants.enabled = true;
+    c.variants.variants = Variant::ALL.into_iter().collect();
+    let p = compute(&i, &c, &rgb);
+    let by_id = |id: &str| p.rows.iter().find(|r| r.source == id).unwrap();
+    assert_eq!(by_id("mymod:stone").target, None);
+    assert_eq!(by_id("mymod:stone").note, Some(Note::Protected));
+    assert_eq!(by_id("mymod:cracked_stone_bricks").target, None, "no vanilla base");
+    assert_eq!(by_id("minecraft:andesite").target.as_deref(), Some("minecraft:stone"), "not into mymod:granite");
+    let s = suggestions("minecraft:andesite", ["mymod:granite", "minecraft:stone"], &rgb);
+    assert_eq!(s.len(), 1);
+}
+
+#[test]
 fn manual_choices_win() {
     let i = inv(&[("stone", 10), ("andesite", 5), ("dirt", 3), ("oak_planks", 9)]);
     let mut c = Config {

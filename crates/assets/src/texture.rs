@@ -49,12 +49,35 @@ impl Texture {
     }
 }
 
+/// Widest texture decoded (packs go up to 512 or 1024 px).
+const MAX_PNG_WIDTH: u32 = 4096;
+/// Tallest texture decoded: animated strips stack their frames vertically.
+const MAX_PNG_HEIGHT: u32 = 32768;
+/// Largest decoded image, in bytes.
+const MAX_PNG_BYTES: usize = 64 << 20;
+
+/// Whether an image of this size may be decoded (the header is checked
+/// before allocating: a 100-byte PNG can claim 60000 × 60000 pixels).
+fn png_size_ok(width: u32, height: u32) -> bool {
+    width <= MAX_PNG_WIDTH && height <= MAX_PNG_HEIGHT && (width as usize * height as usize * 4) <= MAX_PNG_BYTES
+}
+
 /// Decode a PNG to RGBA8 (palette, grey and 16-bit images are converted).
+/// Images too large for a texture give None.
 pub fn decode_png(bytes: &[u8]) -> Option<Image> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()?];
+    let (width, height) = (reader.info().width, reader.info().height);
+    if !png_size_ok(width, height) {
+        log::warn!("PNG of {width} × {height} pixels is too large, ignored");
+        return None;
+    }
+    let size = reader.output_buffer_size()?;
+    if size > MAX_PNG_BYTES {
+        return None;
+    }
+    let mut buf = vec![0; size];
     let info = reader.next_frame(&mut buf).ok()?;
     let (w, h) = (info.width, info.height);
     let data = &buf[..info.buffer_size()];
@@ -195,6 +218,26 @@ mod tests {
         assert_eq!(reg.white(), 1);
         let set = reg.finish();
         assert_eq!((set.size, set.layers.len()), (16, 2));
+    }
+
+    #[test]
+    fn huge_png_headers_are_refused_before_allocating() {
+        assert!(png_size_ok(16, 16));
+        assert!(png_size_ok(512, 512 * 32), "high-resolution animated strip");
+        assert!(!png_size_ok(60000, 60000));
+        assert!(!png_size_ok(4096, 32768), "512 MiB once decoded");
+        // Signature and IHDR only, claiming 60000 × 60000 pixels.
+        let mut header = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut header, 60000, 60000);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let w = enc.write_header().unwrap();
+            drop(w);
+        }
+        assert!(header.len() < 100);
+        assert!(decode_png(&header).is_none());
+        assert!(decode_png(&png([1, 2, 3, 255])).is_some());
     }
 
     #[test]

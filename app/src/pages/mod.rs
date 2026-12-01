@@ -97,18 +97,18 @@ pub struct ViewFilters {
     pub layer: Option<i32>,
     /// (label, boxes): only show inside these boxes.
     pub regions: Vec<(String, Arc<[BlockBox]>)>,
-    /// (label, palette mask): only show these block states.
-    pub blocks: Vec<(String, Arc<[bool]>)>,
+    /// (label, block id): only show blocks of these types. Ids, not palette
+    /// indices: the palette changes with edits, undo and previews.
+    pub blocks: Vec<(String, String)>,
 }
 
 impl ViewFilters {
-    pub fn to_filter(&self) -> VisibilityFilter {
+    /// The filter for a view whose blocks use `palette`.
+    pub fn to_filter(&self, palette: &[BlockState]) -> VisibilityFilter {
         let regions = (!self.regions.is_empty())
             .then(|| self.regions.iter().flat_map(|(_, b)| b.iter().copied()).collect::<Vec<_>>().into());
         let states = (!self.blocks.is_empty()).then(|| {
-            let len = self.blocks.iter().map(|(_, m)| m.len()).max().unwrap_or(0);
-            let mask: Vec<bool> =
-                (0..len).map(|i| self.blocks.iter().any(|(_, m)| m.get(i).copied().unwrap_or(false))).collect();
+            let mask: Vec<bool> = palette.iter().map(|b| self.blocks.iter().any(|(_, id)| id == b.id())).collect();
             mask.into()
         });
         VisibilityFilter { y_max: self.layer, regions, states }
@@ -123,37 +123,24 @@ impl ViewFilters {
         }
     }
 
-    /// Label of the filter entry showing every state of block `id`.
-    pub fn block_type_label(id: &str) -> String {
-        format!("Bloc {}", id.split_once(':').map_or(id, |(_, n)| n))
-    }
-
     /// Show only block type `id` (every state of it) too, or stop showing it.
     /// Returns true when it is now shown.
-    pub fn toggle_block_type(&mut self, palette: &[BlockState], id: &str) -> bool {
-        let label = Self::block_type_label(id);
-        if let Some(i) = self.blocks.iter().position(|(l, _)| *l == label) {
+    pub fn toggle_block_type(&mut self, id: &str) -> bool {
+        if let Some(i) = self.blocks.iter().position(|(_, b)| b == id) {
             self.blocks.remove(i);
             return false;
         }
-        let mask: Vec<bool> = palette.iter().map(|b| b.id() == id).collect();
-        self.blocks.push((label, mask.into()));
+        self.blocks.push((format!("Bloc {}", short_id(id)), id.to_owned()));
         true
     }
 
     pub fn shows_block_type(&self, id: &str) -> bool {
-        let label = Self::block_type_label(id);
-        self.blocks.iter().any(|(l, _)| *l == label)
+        self.blocks.iter().any(|(_, b)| b == id)
     }
 
-    /// Add the block entry `label`, or remove it if present.
-    #[cfg(test)]
-    pub fn toggle_blocks(&mut self, label: &str, mask: Arc<[bool]>) {
-        if let Some(i) = self.blocks.iter().position(|(l, _)| l == label) {
-            self.blocks.remove(i);
-        } else {
-            self.blocks.push((label.to_owned(), mask));
-        }
+    /// Stop showing only block type `id`.
+    pub fn remove_block_type(&mut self, id: &str) {
+        self.blocks.retain(|(_, b)| b != id);
     }
 
     /// Replace (or remove with `None`) the region entry whose label starts with `prefix`.
@@ -176,6 +163,12 @@ impl ViewFilters {
     pub fn has_region_entry(&self, prefix: &str) -> bool {
         self.regions.iter().any(|(l, _)| l.starts_with(prefix))
     }
+}
+
+/// A block id without its namespace for vanilla blocks (`oak_slab`), with it
+/// for modded ones (`create:shaft`), as shown everywhere in the interface.
+pub fn short_id(id: &str) -> &str {
+    id.strip_prefix("minecraft:").unwrap_or(id)
 }
 
 pub struct PageContext<'a> {
@@ -208,19 +201,43 @@ mod tests {
 
     #[test]
     fn filters_combine_their_entries() {
+        let palette = [BlockState::air(), BlockState::simple("minecraft:stone"), BlockState::simple("minecraft:dirt")];
         let mut f = ViewFilters::default();
-        assert_eq!(f.to_filter(), VisibilityFilter::default());
-        f.toggle_blocks("a", Arc::from(vec![false, true, false]));
-        f.toggle_blocks("b", Arc::from(vec![false, false, true]));
-        assert_eq!(f.to_filter().states.as_deref(), Some(&[false, true, true][..]));
-        f.toggle_blocks("a", Arc::from(vec![]));
+        assert_eq!(f.to_filter(&palette), VisibilityFilter::default());
+        assert!(f.toggle_block_type("minecraft:stone"));
+        assert!(f.toggle_block_type("minecraft:dirt"));
+        assert_eq!(f.to_filter(&palette).states.as_deref(), Some(&[false, true, true][..]));
+        assert!(!f.toggle_block_type("minecraft:stone"));
         assert_eq!(f.blocks.len(), 1);
         let b1 = BlockBox::new(IVec3::ZERO, IVec3::ONE);
         let b2 = BlockBox::new(IVec3::ONE, IVec3::splat(2));
         f.toggle_region("r1", Arc::from(vec![b1]));
         f.set_region_entry("Sélection", Some(("Sélection (1)".into(), Arc::from(vec![b2]))));
-        assert_eq!(f.to_filter().regions.as_deref(), Some(&[b1, b2][..]));
+        assert_eq!(f.to_filter(&palette).regions.as_deref(), Some(&[b1, b2][..]));
         f.set_region_entry("Sélection", None);
         assert_eq!(f.regions.len(), 1);
+    }
+
+    #[test]
+    fn block_filters_follow_palette_changes() {
+        // An edit or a preview reorders the palette: the filter must still
+        // show the same block type.
+        let mut f = ViewFilters::default();
+        f.toggle_block_type("minecraft:dirt");
+        let before = [BlockState::air(), BlockState::simple("minecraft:dirt"), BlockState::simple("minecraft:stone")];
+        let after = [BlockState::air(), BlockState::simple("minecraft:stone"), BlockState::simple("minecraft:dirt")];
+        assert_eq!(f.to_filter(&before).states.as_deref(), Some(&[false, true, false][..]));
+        assert_eq!(f.to_filter(&after).states.as_deref(), Some(&[false, false, true][..]));
+        assert!(f.shows_block_type("minecraft:dirt"));
+        assert_eq!(f.blocks[0].0, "Bloc dirt");
+        f.remove_block_type("minecraft:dirt");
+        assert!(f.blocks.is_empty());
+    }
+
+    #[test]
+    fn short_ids_keep_modded_namespaces() {
+        assert_eq!(short_id("minecraft:oak_slab"), "oak_slab");
+        assert_eq!(short_id("create:shaft"), "create:shaft");
+        assert_eq!(short_id("stone"), "stone");
     }
 }

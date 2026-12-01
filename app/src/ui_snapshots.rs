@@ -162,7 +162,7 @@ fn ui_snapshots() {
     settle(&mut harness, |app| app.is_idle_for_test());
 
     harness.state_mut().navigate_for_test(Page::Split);
-    harness.state_mut().split_tool_for_test().set_capacity(120);
+    harness.state_mut().split_tool_for_test().set_capacity_for_test(120);
     harness.run_steps(2);
     harness.state_mut().start_split_for_test(&ctx);
     settle(&mut harness, |app| app.is_idle_for_test());

@@ -311,3 +311,75 @@ fn islands_cut_out_of_their_terrain() {
     assert!(removed_at(&s, &a, IVec3::new(6, 2, 9)));
     assert!(!removed_at(&s, &a, IVec3::new(6, 4, 9)), "above the chosen level");
 }
+
+#[test]
+fn candles_and_pickles_stay_within_light_range() {
+    let catalog = litestudio_materials::BlockCatalog::embedded();
+    let light = |spec: &str, props: &[(&str, &str)]| {
+        crate::emitted_light(&BlockState::new(&format!("minecraft:{spec}"), props.iter().copied()), catalog)
+    };
+    assert_eq!(light("candle", &[("candles", "4"), ("lit", "true")]), 12);
+    assert_eq!(light("candle", &[("candles", "6"), ("lit", "true")]), 12, "clamped to 4 candles");
+    assert_eq!(light("white_candle", &[("candles", "200"), ("lit", "true")]), 12);
+    assert_eq!(light("candle", &[("candles", "0"), ("lit", "true")]), 3, "at least one candle");
+    assert_eq!(light("sea_pickle", &[("pickles", "4"), ("waterlogged", "true")]), 15);
+    assert_eq!(light("sea_pickle", &[("pickles", "250"), ("waterlogged", "true")]), 15);
+    assert!(light("light", &[("level", "99")]) <= 15);
+
+    // A room lit by an out-of-range candle stack must not panic.
+    let s = build(IVec3::new(12, 12, 12), |p| {
+        let room = (3..=7).contains(&p.x) && (2..=4).contains(&p.y) && (3..=7).contains(&p.z);
+        if p == IVec3::new(5, 2, 5) {
+            Some("candle[candles=6,lit=true,waterlogged=false]")
+        } else if room {
+            None
+        } else {
+            ground(p.x, p.y, p.z)
+        }
+    });
+    let a = run(&s, Config { skin: 1, ..Config::default() });
+    assert!(!removed_at(&s, &a, IVec3::new(2, 3, 5)), "wall of a candle-lit room");
+}
+
+#[test]
+fn above_the_schematic_is_open_sky() {
+    // Terrain cropped tightly: grass on the top layer, no air above.
+    let s = build(IVec3::new(16, 8, 16), |p| if p.y == 7 { Some("grass_block") } else { Some("stone") });
+    let a = run(&s, Config { skin: 1, ..Config::default() });
+    assert_eq!(a.removed, 16 * 16 * 7, "the grass top stays, the stone under it goes");
+    assert!(!removed_at(&s, &a, IVec3::new(4, 7, 4)));
+    assert!(removed_at(&s, &a, IVec3::new(4, 6, 4)));
+    assert_eq!(a.open_cells, 0, "the sky layer is not counted");
+
+    // A flat roof over a lit room, roof on the top layer.
+    let s = build(IVec3::new(8, 5, 8), |p| {
+        let room = (2..=5).contains(&p.x) && (1..=3).contains(&p.y) && (2..=5).contains(&p.z);
+        if p == IVec3::new(3, 1, 3) {
+            Some("torch")
+        } else if room {
+            None
+        } else {
+            Some("stone_bricks")
+        }
+    });
+    let a = run(&s, Config { skin: 1, ground: Ground::None, ..Config::default() });
+    assert!(!removed_at(&s, &a, IVec3::new(0, 4, 0)), "roof under the sky");
+    assert!(!removed_at(&s, &a, IVec3::new(1, 2, 3)), "wall of the lit room");
+}
+
+#[test]
+fn out_of_range_settings_are_clamped() {
+    let s = build(IVec3::new(12, 12, 12), |p| ground(p.x, p.y, p.z));
+    let skin1 = run(&s, Config { skin: 1, ..Config::default() });
+    let skin0 = run(&s, Config { skin: 0, ..Config::default() });
+    assert_eq!(skin0.removed, skin1.removed, "skin 0 behaves like skin 1");
+    let lit = run(&s, Config { min_light: 15, ..Config::default() });
+    let over = run(&s, Config { min_light: 200, ..Config::default() });
+    assert_eq!(over.removed, lit.removed, "min_light above 15 behaves like 15");
+    assert!(over.removed < s.block_count());
+    // Extreme y_max values do not overflow.
+    let a = run(&s, Config { y_max: Some(i32::MAX), ..Config::default() });
+    assert_eq!(a.removed, run(&s, Config::default()).removed);
+    let a = run(&s, Config { y_max: Some(i32::MIN), ground: Ground::At(i32::MAX), ..Config::default() });
+    assert_eq!(a.removed, 0, "everything is above y_max");
+}

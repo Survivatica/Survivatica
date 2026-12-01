@@ -63,3 +63,73 @@ fn typed_accessors() {
     assert!(matches!(root.string("s"), Err(Error::WrongType(..))));
     assert_eq!(root.list("list").unwrap().compounds().count(), 2);
 }
+
+/// Root compound holding one list named "" nested `levels` deep.
+fn nested_lists(levels: usize) -> Vec<u8> {
+    let mut bytes = vec![tag_id::COMPOUND, 0, 0, tag_id::LIST, 0, 0];
+    for _ in 0..levels {
+        bytes.push(tag_id::LIST);
+        bytes.extend_from_slice(&1i32.to_be_bytes());
+    }
+    bytes.push(tag_id::END);
+    bytes.extend_from_slice(&0i32.to_be_bytes());
+    bytes.push(tag_id::END);
+    bytes
+}
+
+#[test]
+fn deeply_nested_lists_are_an_error_not_a_stack_overflow() {
+    assert!(from_bytes(&nested_lists(10)).is_ok());
+    assert!(matches!(from_bytes(&nested_lists(100_000)), Err(Error::TooDeep(_))));
+}
+
+#[test]
+fn list_longer_than_the_data_is_rejected_before_allocating() {
+    let mut bytes = vec![tag_id::COMPOUND, 0, 0, tag_id::LIST, 0, 0, tag_id::LONG];
+    bytes.extend_from_slice(&i32::MAX.to_be_bytes());
+    bytes.extend_from_slice(&[0; 16]);
+    assert!(matches!(from_bytes(&bytes), Err(Error::Eof)));
+}
+
+#[test]
+fn decompression_is_bounded() {
+    let mut root = Compound::new();
+    root.insert("zeros".into(), Tag::ByteArray(vec![0; 10_000]));
+    for c in [Compression::Gzip, Compression::Zlib] {
+        let bytes = to_bytes("", &root, c).unwrap();
+        assert!(read::decompress(&bytes, 1 << 20).unwrap().is_some());
+        assert!(matches!(read::decompress(&bytes, 1000), Err(Error::DecompressedTooLarge(1000))));
+    }
+    let raw = to_bytes("", &root, Compression::None).unwrap();
+    assert!(read::decompress(&raw, 0).unwrap().is_none());
+}
+
+#[test]
+fn unrepresentable_data_is_an_error_not_a_panic() {
+    let mut root = Compound::new();
+    root.insert("long".into(), Tag::String("x".repeat(70_000)));
+    assert!(matches!(to_bytes("", &root, Compression::None), Err(Error::StringTooLong(70_000))));
+
+    let mut root = Compound::new();
+    let mixed = List { element_type: tag_id::INT, items: vec![Tag::Int(1), Tag::Byte(2)] };
+    root.insert("mixed".into(), Tag::List(mixed));
+    assert!(matches!(
+        to_bytes("", &root, Compression::None),
+        Err(Error::HeterogeneousList { expected: tag_id::INT, found: tag_id::BYTE })
+    ));
+
+    let too_long = i32::MAX as usize + 1;
+    assert!(matches!(write::len(&mut Vec::new(), too_long), Err(Error::ArrayTooLong(n)) if n == too_long));
+}
+
+#[test]
+fn write_file_round_trips_and_leaves_no_temp_file() {
+    let dir = std::env::temp_dir().join(format!("litestudio-nbt-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sample.nbt");
+    write_file(&path, &sample(), Compression::Gzip).unwrap();
+    assert_eq!(read_file(&path).unwrap().1, sample());
+    let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(entries, [std::ffi::OsString::from("sample.nbt")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -15,6 +15,9 @@ pub struct VerifyReport {
     pub entities: usize,
 }
 
+/// Sortable key of a block position. Only injective for coordinates in
+/// `-COORD_LIMIT..COORD_LIMIT` (21 bits per axis), which
+/// [`litestudio_schematic::COORD_LIMIT`] guarantees for loaded schematics.
 fn pos_key(p: IVec3) -> u64 {
     let o = |v: i32| (i64::from(v) + (1 << 20)) as u64 & 0x1F_FFFF;
     (o(p.x) << 42) | (o(p.y) << 21) | o(p.z)
