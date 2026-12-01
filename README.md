@@ -5,7 +5,7 @@ Application de bureau pour préparer en Survie les schematics **Litematica** (`.
 | Outil | Ce qu'il fait |
 |---|---|
 | **Inspecteur** | Informations sur la schematic, bloc survolé, blocs utilisés (clic = n'afficher que ce bloc), réglages du rendu, performances |
-| **Remplacer** | Remplace un ou plusieurs types de blocs par un autre en gardant l'orientation et les propriétés compatibles, ou les supprime. Aperçu des blocs concernés dans la vue, annulation, historique |
+| **Remplacer et simplifier** | Page dédiée pour réduire le nombre de types de blocs à farmer. Remplacements manuels (un ou plusieurs blocs → un autre, ou suppression) et règles intelligentes : variantes décoratives (fissuré, moussu, écorcé…), familles (garder 1 à N bois, pierres, couleurs, verres ; le reste va au plus ressemblant), blocs rares (moins de N blocs → bloc de même forme et de couleur proche déjà présent). Liste détaillée de ce qui devient quoi et pourquoi, aperçu 3D, application annulable |
 | **Découpage survie** | Découpe en régions qui tiennent chacune dans 64, 27 ou 1 shulker(s), ou une capacité libre, dans l'ordre de construction. Sélection multiple, « afficher uniquement la sélection », matériaux cumulés avec icônes, vérification exacte, export complet, de la sélection ou un fichier par région |
 | **Avancement** | Charge une capture Litematica de ce qui est déjà construit en survie, la recale automatiquement (décalage, rotation 0/90/180/270°, miroir), puis montre le % construit, les blocs restants et les blocs faux (encadrés en rouge). « Garder seulement le reste », à découper ensuite, ou exporter le reste |
 
@@ -13,8 +13,36 @@ Application de bureau pour préparer en Survie les schematics **Litematica** (`.
 - Annuler / rétablir (Ctrl+Z / Ctrl+Maj+Z).
 - Export de la schematic modifiée (Ctrl+S), avec un avertissement avant de perdre des modifications.
 - Vue par couche et points de vue prédéfinis.
-- Filtres de vue affichés en pastilles amovibles dans la barre d'état.
+- Filtres de vue cumulables, avec plusieurs blocs ou plusieurs régions à la fois, affichés en pastilles amovibles dans la barre d'état.
 - Aide des raccourcis (F1).
+
+### Remplacement intelligent
+
+Les règles s'appliquent dans cet ordre, chacune sur le résultat de la précédente :
+
+1. **Choix manuels** : « remplacer par » ou « ne jamais remplacer ». Ils passent avant tout.
+2. **Variantes décoratives** : `cracked_stone_bricks` → `stone_bricks`, `stripped_oak_log` → `oak_log`, `mossy_cobblestone_wall` → `cobblestone_wall`… Seulement si le bloc de base existe sous la même forme.
+3. **Familles** : bois, feuillage, pierres et maçonnerie, couleurs (laine, béton, terracotta…), verre. On choisit les matériaux à garder. Chaque autre matériau part vers le matériau gardé le plus ressemblant, forme par forme : un escalier en bouleau devient un escalier en sapin, une porte reste une porte. On peut forcer la destination.
+4. **Blocs rares** : un type utilisé moins de N fois devient le bloc le plus ressemblant de la liste.
+   - Couleur comparée en OKLab, à partir des vraies textures.
+   - Même forme (escalier, dalle, muret, bloc plein, bûche ou pilier…).
+   - Même matière si possible (bois, pierre, terre, laine).
+   - Même lumière : une lanterne de mer reste une source de lumière.
+   - Jamais un bloc qui tombe à la place d'un bloc qui tient.
+
+Les blocs fonctionnels (coffres, redstone, fours, shulkers…), les plantes et les formes spéciales ne sont jamais remplacés automatiquement. Sous le seuil des blocs rares, ils sont regroupés dans une section à part (« Blocs spéciaux ») avec « Tout supprimer » et « Garder tel quel ». Les blocs sans bon remplaçant sont listés dans « À vérifier », avec aussi « Prendre le plus proche ».
+
+**Localiser un bloc** (icône repère sur chaque ligne) :
+- la vue 3D s'ouvre sur tout le build ;
+- les blocs sont regroupés en zones (autant que nécessaire), avec des flèches pour passer de l'une à l'autre ;
+- la caméra se place à l'extérieur, face à chaque zone ;
+- les blocs clignotent 1 s en arrivant, ou restent encadrés si la case « Surbrillance » est cochée ;
+- on peut basculer entre les blocs actuels et ceux d'après le remplacement.
+
+Tout ce qui peut être conservé l'est :
+- l'orientation et les autres propriétés (moitié, type de dalle, axe, alimentation redstone, eau…) ;
+- les connexions traduites quand le type de bloc change (une barrière devient un muret) ;
+- les données du bloc dans une même famille : texte des panneaux, motifs des bannières, contenu des shulkers.
 
 ## Installer sur un nouveau PC
 
@@ -31,6 +59,10 @@ cargo run --release -p litestudio
 - Prototype Python (facultatif) : `python3 -m venv .venv && .venv/bin/pip install -e "prototype/python[dev]"`.
 
 **Exécutable Windows** : à chaque push sur `main`, GitHub Actions compile `Survivatica.exe`. On le récupère dans l'onglet *Actions* → dernier run → artefact *Survivatica-windows*. Pour publier une version téléchargeable : `git tag v0.1.0 && git push origin v0.1.0`, et l'exe est alors attaché à une *Release*.
+
+## Branches
+
+`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. Les petites corrections vont directement sur la branche en cours. La CI tourne sur `main`, `dev` et les pull requests.
 
 ## Lancer
 
@@ -77,6 +109,7 @@ crates/
   materials/              stack sizes et catalogue des blocs (propriétés, défauts) générés depuis minecraft-data
   split/                  partitionnement survie, ordre de construction, export, vérification
   compare/                alignement capture/base (vote de Hough sur 8 orientations), comparaison, reste à construire
+  substitute/             remplacement intelligent : familles, variantes, compatibilité des formes, blocs rares, préréglages
   assets/                 ressources Minecraft : blockstates, modèles, textures, teintes, icônes, installations
   mesh/                   chunks 32³, modèles cuits, meshing (faces cachées, fusion, AO), filtres de visibilité
   render/                 renderer wgpu : quads lus dans le shader (vertex pulling), texture array, pools paginés
@@ -139,6 +172,10 @@ cargo run --release -p litestudio-split --example split -- in.litematic out.lite
 
 ```bash
 cargo run --release -p litestudio-assets --example icon_sheet -- client.jar icons.png
+```
+
+```bash
+LITESTUDIO_ASSETS=~/.cache/litestudio/versions/1.21.11.jar cargo run --release -p litestudio-substitute --example simplify -- in.litematic
 ```
 
 ## Limites connues

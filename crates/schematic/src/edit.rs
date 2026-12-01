@@ -17,7 +17,9 @@ impl Structure {
     /// Replace block states: `f` returns the new state of a palette entry, or
     /// `None` to keep it. Returning air removes those blocks. The palette is
     /// rebuilt without duplicates; tile entities and scheduled ticks are kept
-    /// only where the block keeps the same id (a chest turned into a barrel
+    /// where the block keeps the same id or a block of the same block-entity
+    /// type (a sign keeps its text in another wood, a shulker box its contents
+    /// in another colour), and dropped otherwise (a chest turned into a barrel
     /// loses the chest's contents).
     pub fn map_states(&mut self, mut f: impl FnMut(&BlockState) -> Option<BlockState>) -> EditReport {
         let mut palette = vec![BlockState::air()];
@@ -28,7 +30,7 @@ impl Structure {
         for (i, old) in self.palette.iter().enumerate().skip(1) {
             let new = f(old).unwrap_or_else(|| old.clone());
             changed_state[i] = new != *old;
-            changed_id[i] = new.id() != old.id();
+            changed_id[i] = !same_block_entity(old, &new);
             remap[i] = *index_of.entry(new.clone()).or_insert_with(|| {
                 palette.push(new);
                 (palette.len() - 1) as u32
@@ -67,6 +69,36 @@ impl Structure {
         self.fluid_ticks.retain(|t| !lost.contains(&t.pos));
         report
     }
+}
+
+/// Suffix → block-entity type shared by every block ending with it.
+const SHARED_BLOCK_ENTITIES: &[(&str, &str)] = &[
+    ("_wall_hanging_sign", "hanging_sign"),
+    ("_hanging_sign", "hanging_sign"),
+    ("_wall_sign", "sign"),
+    ("_sign", "sign"),
+    ("_wall_banner", "banner"),
+    ("_banner", "banner"),
+    ("_bed", "bed"),
+    ("shulker_box", "shulker_box"),
+    ("_wall_skull", "skull"),
+    ("_skull", "skull"),
+    ("_wall_head", "skull"),
+    ("_head", "skull"),
+    ("_shelf", "shelf"),
+    ("campfire", "campfire"),
+];
+
+/// The block entity of `old` stays valid on `new`.
+fn same_block_entity(old: &BlockState, new: &BlockState) -> bool {
+    if old.id() == new.id() {
+        return true;
+    }
+    let group = |s: &BlockState| {
+        let name = s.name();
+        SHARED_BLOCK_ENTITIES.iter().find(|(suffix, _)| name.ends_with(suffix)).map(|(_, g)| *g)
+    };
+    old.namespace() == new.namespace() && group(old).is_some() && group(old) == group(new)
 }
 
 #[cfg(test)]
@@ -126,5 +158,19 @@ mod tests {
         assert_eq!(s.tile_entities.len(), 1, "same id: contents kept");
         s.map_states(|b| (b.name() == "chest").then(|| BlockState::simple("barrel")));
         assert!(s.tile_entities.is_empty());
+    }
+
+    #[test]
+    fn shared_block_entities_survive_a_change_of_material() {
+        let mut s = sample();
+        s.palette[2] = BlockState::new("oak_wall_sign", [("facing", "east")]);
+        s.map_states(|b| {
+            (b.name() == "oak_wall_sign").then(|| BlockState::new("spruce_wall_sign", [("facing", "east")]))
+        });
+        assert_eq!(s.tile_entities.len(), 1, "sign text kept");
+        s.map_states(|b| (b.name() == "spruce_wall_sign").then(|| BlockState::simple("stone")));
+        assert!(s.tile_entities.is_empty());
+        assert!(super::same_block_entity(&BlockState::simple("red_shulker_box"), &BlockState::simple("shulker_box")));
+        assert!(!super::same_block_entity(&BlockState::simple("piston_head"), &BlockState::simple("stone")));
     }
 }

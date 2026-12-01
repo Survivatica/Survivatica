@@ -126,6 +126,17 @@ impl CameraController {
         self.sync_orbit();
     }
 
+    /// Orbit around `target` from the given angles and distance.
+    pub fn orbit_to(&mut self, target: Vec3, yaw: f32, pitch: f32, distance: f32) {
+        self.target = target;
+        self.camera.yaw = yaw;
+        self.camera.pitch = pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.distance = distance.max(2.0);
+        self.fly_speed = (distance * 0.3).clamp(6.0, 120.0);
+        self.mode = NavMode::Orbit;
+        self.sync_orbit();
+    }
+
     pub fn set_mode(&mut self, mode: NavMode) {
         if mode == self.mode {
             return;

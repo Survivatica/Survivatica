@@ -13,9 +13,11 @@ use litestudio_schematic::{BlockBox, Structure};
 
 use crate::document::{DocView, Document, Preview};
 use crate::jobs::Job;
+use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
-    Action, InspectTool, Page, PageContext, ProgressTool, ReplaceTool, SettingsWindow, SplitTool, ViewFilters, home,
+    Action, InspectTool, Page, PageContext, ProgressTool, REPLACE_PREVIEW, ReplacePage, SettingsWindow, SplitTool,
+    ViewFilters, home,
 };
 use crate::resources::{self, IconKey, Resources};
 use crate::settings::Settings;
@@ -55,7 +57,7 @@ pub struct LitestudioApp {
     layer_value: i32,
     resources: Resources,
     inspect: InspectTool,
-    replace: ReplaceTool,
+    replace: ReplacePage,
     split: SplitTool,
     progress: ProgressTool,
     settings_window: SettingsWindow,
@@ -63,6 +65,7 @@ pub struct LitestudioApp {
     show_help: bool,
     allow_close: bool,
     notifications: Notifications,
+    locator: Option<Locator>,
 }
 
 impl LitestudioApp {
@@ -89,13 +92,14 @@ impl LitestudioApp {
             filters: ViewFilters::default(),
             layer_value: 0,
             inspect: InspectTool::default(),
-            replace: ReplaceTool::default(),
+            replace: ReplacePage::default(),
             progress: ProgressTool::default(),
             settings_window: SettingsWindow::default(),
             confirm: None,
             show_help: false,
             allow_close: false,
             notifications: Notifications::default(),
+            locator: None,
         };
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
@@ -258,10 +262,12 @@ impl LitestudioApp {
 
     fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
         self.settings.push_recent(doc.path.clone());
+        self.locator = None;
+        self.viewport.set_highlight(None);
         self.filters = ViewFilters::default();
         self.viewport.attach(ctx, &self.gpu, doc.shown(), true);
         self.split.reset();
-        self.replace = ReplaceTool::default();
+        self.replace = ReplacePage::default();
         self.progress = ProgressTool::default();
         self.inspect = InspectTool::default();
         self.notifications.push(
@@ -330,6 +336,16 @@ impl LitestudioApp {
                     }
                 }
                 Action::OpenSettings => self.settings_window.open = true,
+                Action::Locate(request) => {
+                    if let Some(doc) = &mut self.doc {
+                        if doc.preview.take().is_some() {
+                            self.viewport.attach(ctx, &self.gpu, doc.shown(), false);
+                        }
+                        let structure = doc.structure().clone();
+                        self.locator = Some(Locator::new(ctx, request, structure, doc.revision));
+                        self.page = Page::Inspect;
+                    }
+                }
             }
         }
     }
@@ -365,7 +381,7 @@ impl LitestudioApp {
                 self.show_help = !self.show_help;
             }
         });
-        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || self.page == Page::Home {
+        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || matches!(self.page, Page::Home | Page::Replace) {
             return;
         }
         let (frame, up, down, presets) = ctx.input(|i| {
@@ -540,15 +556,32 @@ impl LitestudioApp {
             {
                 self.filters.layer = None;
             }
-            if let Some((label, _)) = self.filters.regions.clone()
-                && theme::chip(ui, icons::SELECTION_ALL, &label, true)
-            {
-                self.filters.regions = None;
+            let mut remove_region = None;
+            for (i, (label, _)) in self.filters.regions.iter().enumerate() {
+                if theme::chip(ui, icons::SELECTION_ALL, label, true) {
+                    remove_region = Some(i);
+                }
             }
-            if let Some((label, _)) = self.filters.blocks.clone()
-                && theme::chip(ui, icons::FUNNEL, &label, true)
+            if let Some(i) = remove_region {
+                self.filters.regions.remove(i);
+            }
+            let mut remove_block = None;
+            for (i, (label, _)) in self.filters.blocks.iter().enumerate() {
+                if theme::chip(ui, icons::FUNNEL, label, true) {
+                    remove_block = Some(i);
+                }
+            }
+            if let Some(i) = remove_block {
+                self.filters.blocks.remove(i);
+            }
+            if self.filters.regions.len() + self.filters.blocks.len() > 1
+                && ui
+                    .small_button("Tout effacer")
+                    .on_hover_text("Retirer tous les filtres de blocs et de régions")
+                    .clicked()
             {
-                self.filters.blocks = None;
+                self.filters.regions.clear();
+                self.filters.blocks.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.doc.is_some() {
@@ -744,7 +777,9 @@ impl eframe::App for LitestudioApp {
             resources: &mut self.resources,
             actions: &mut actions,
         };
-        if workspace {
+        // Replace is a full page; the other tools sit beside the 3D view.
+        let full_page = workspace && page == Page::Replace;
+        if workspace && !full_page {
             egui::Panel::right("tool")
                 .resizable(true)
                 .default_size(380.0)
@@ -755,10 +790,9 @@ impl eframe::App for LitestudioApp {
                     ui.add_space(6.0);
                     match page {
                         Page::Inspect => self.inspect.panel(ui, &mut cx),
-                        Page::Replace => self.replace.panel(ui, &mut cx),
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
-                        Page::Home => {}
+                        Page::Home | Page::Replace => {}
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
@@ -773,17 +807,41 @@ impl eframe::App for LitestudioApp {
                 home::show(ui, &mut cx);
                 return;
             }
+            if full_page {
+                self.replace.page(ui, &mut cx);
+                return;
+            }
             let Some(doc) = cx.doc else { return };
             let view = doc.shown();
             cx.viewport.set_filter(&ctx, view, cx.filters.to_filter());
             let response = cx.viewport.show(ui, cx.gpu, view);
-            toolbar = Some((response.rect, view.world.bounds()));
+            toolbar = Some((response.rect, view.world.bounds(), doc.preview.as_ref().map(|p| p.label.clone())));
         });
-        if let Some((rect, bounds)) = toolbar {
+        let viewport_rect = toolbar.as_ref().map(|t| t.0);
+        if let Some((rect, bounds, preview)) = toolbar {
             egui::Area::new(egui::Id::unique("viewport-toolbar"))
                 .fixed_pos(rect.min)
                 .order(egui::Order::Middle)
                 .show(&ctx, |ui| self.viewport_toolbar(ui, rect, bounds));
+            if let Some(label) = preview
+                && self.locator.is_none()
+            {
+                preview_banner(&ctx, rect, &label, &mut actions);
+            }
+        }
+        // Block locator: zones, camera, highlight, before / after.
+        if let (Some(loc), Some(doc)) = (&mut self.locator, &self.doc) {
+            let mut keep = !loc.is_stale(doc.revision);
+            if keep {
+                loc.update(&ctx, &mut self.viewport);
+                if let Some(rect) = viewport_rect {
+                    keep = loc.show(&ctx, rect, &mut self.viewport, doc.structure(), &mut actions);
+                }
+            }
+            if !keep {
+                self.viewport.set_highlight(None);
+                self.locator = None;
+            }
         }
 
         self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &mut actions);
@@ -807,6 +865,37 @@ impl eframe::App for LitestudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, Settings::KEY, &self.settings);
     }
+}
+
+/// Floating banner at the bottom of the 3D view while a preview replaces the document.
+fn preview_banner(ctx: &egui::Context, rect: egui::Rect, label: &str, actions: &mut Vec<Action>) {
+    egui::Area::new(egui::Id::unique("preview-banner"))
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(rect.center().x, rect.max.y - 16.0))
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(color::CARD.gamma_multiply(0.96))
+                .stroke(egui::Stroke::new(1.0, color::INFO.gamma_multiply(0.6)))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(icons::EYE, 16.0).color(color::INFO));
+                        ui.label(RichText::new(format!("Aperçu : {label}")).strong());
+                        ui.label(RichText::new("rien n'est encore modifié").color(color::TEXT_DIM).size(12.0));
+                        if label == REPLACE_PREVIEW
+                            && ui.button(format!("{}  Retour au remplacement", icons::SWAP)).clicked()
+                        {
+                            actions.push(Action::Preview(None));
+                            actions.push(Action::Navigate(Page::Replace));
+                        }
+                        if ui.button(format!("{}  Fermer l'aperçu", icons::X)).clicked() {
+                            actions.push(Action::Preview(None));
+                        }
+                    });
+                });
+        });
 }
 
 fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response {
@@ -839,6 +928,10 @@ impl LitestudioApp {
 
     pub fn navigate_for_test(&mut self, page: Page) {
         self.page = page;
+    }
+
+    pub fn replace_page_for_test(&mut self) -> &mut ReplacePage {
+        &mut self.replace
     }
 
     pub fn split_tool_for_test(&mut self) -> &mut SplitTool {
@@ -876,10 +969,27 @@ impl LitestudioApp {
         self.split.start(&mut cx);
     }
 
+    pub fn locate_for_test(&mut self, ctx: &egui::Context, request: crate::locator::LocateRequest, highlight: bool) {
+        self.apply(ctx, vec![Action::Locate(request)]);
+        if let Some(l) = &mut self.locator {
+            l.highlight = highlight;
+        }
+    }
+
+    pub fn close_locator_for_test(&mut self) {
+        self.locator = None;
+        self.viewport.set_highlight(None);
+    }
+
+    pub fn replace_page_busy_for_test(&self) -> bool {
+        self.replace.colors_busy_for_test()
+    }
+
     /// Nothing loading, meshing, splitting or baking.
     pub fn is_idle_for_test(&self) -> bool {
         self.loading.is_none()
             && self.view_job.is_none()
+            && self.locator.as_ref().is_none_or(|l| !l.searching())
             && self.viewport.streaming_progress().is_none()
             && self.split.progress().is_none()
             && self.resources.busy_label().is_none()

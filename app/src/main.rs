@@ -8,6 +8,7 @@ mod dialogs;
 mod document;
 mod icons;
 mod jobs;
+mod locator;
 mod notifications;
 mod pages;
 mod resources;
