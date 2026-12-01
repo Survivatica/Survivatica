@@ -41,7 +41,9 @@ pub struct Comparison {
     pub stats: CompareStats,
 }
 
-/// Sortable/hashable key of a block position (coordinates within ±2^20).
+/// Sortable/hashable key of a block position. Only injective for coordinates
+/// in `-COORD_LIMIT..COORD_LIMIT` (21 bits per axis), which
+/// [`litestudio_schematic::COORD_LIMIT`] guarantees for loaded schematics.
 #[inline]
 pub(crate) fn pos_key(p: IVec3) -> u64 {
     let o = |v: i32| (v as i64 + (1 << 20)) as u64 & 0x1F_FFFF;
@@ -65,9 +67,23 @@ pub(crate) fn canonical_palettes(
     filter: PropertyFilter,
     interner: &mut Interner,
 ) -> (Vec<u32>, Vec<u32>) {
-    let b = base.palette.iter().map(|s| interner.id(s, filter)).collect();
-    let p = progress.palette.iter().map(|s| interner.id(&transform.apply_state(s), filter)).collect();
-    (b, p)
+    let b = canonical_base(base, filter, interner);
+    (b, canonical_progress(progress, transform, filter, interner))
+}
+
+/// Canonical ids of the base palette.
+pub(crate) fn canonical_base(base: &Structure, filter: PropertyFilter, interner: &mut Interner) -> Vec<u32> {
+    base.palette.iter().map(|s| interner.id(s, filter)).collect()
+}
+
+/// Canonical ids of the progress palette once transformed.
+pub(crate) fn canonical_progress(
+    progress: &Structure,
+    transform: &Transform,
+    filter: PropertyFilter,
+    interner: &mut Interner,
+) -> Vec<u32> {
+    progress.palette.iter().map(|s| interner.id(&transform.apply_state(s), filter)).collect()
 }
 
 fn inside_any(boxes: &[BlockBox], p: IVec3) -> bool {

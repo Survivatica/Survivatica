@@ -472,6 +472,20 @@ mod tests {
     }
 
     #[test]
+    fn raycast_from_a_cell_boundary_along_an_axis() {
+        let s = structure(&[(IVec3::new(5, 0, 0), "stone"), (IVec3::new(0, 0, 4), "dirt")]);
+        let world = VoxelWorld::from_structure(&s);
+        let filter = VisibilityFilter::default();
+        // Origin exactly on boundaries of the axes the ray does not move along.
+        let hit = world.raycast(Vec3::new(0.5, 0.0, 0.0), Vec3::X, 100.0, &filter, |_| true).unwrap();
+        assert_eq!((hit.pos, hit.normal), (IVec3::new(5, 0, 0), IVec3::NEG_X));
+        let hit = world.raycast(Vec3::new(0.0, 0.0, 0.5), Vec3::Z, 100.0, &filter, |_| true).unwrap();
+        assert_eq!((hit.pos, hit.normal), (IVec3::new(0, 0, 4), IVec3::NEG_Z));
+        let hit = world.raycast(Vec3::new(5.5, 0.0, 0.0), Vec3::NEG_X, 100.0, &filter, |_| true).unwrap();
+        assert_eq!(hit.pos, IVec3::new(5, 0, 0), "starts inside");
+    }
+
+    #[test]
     fn layer_filter_reveals_top_faces() {
         let blocks = [(IVec3::ZERO, "stone"), (IVec3::Y, "stone")];
         let top_y = |m: &ChunkMesh| {

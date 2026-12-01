@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText};
 
-use super::Action;
 use crate::jobs::Job;
 use crate::resources::{Resources, Status};
 use crate::settings::Settings;
@@ -39,26 +38,26 @@ impl SettingsWindow {
         self.resources_changed = true;
     }
 
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        settings: &mut Settings,
-        resources: &mut Resources,
-        _actions: &mut Vec<Action>,
-    ) {
-        if let Some(Ok(Some(path))) = self.pick_client.as_mut().and_then(Job::poll) {
+    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings, resources: &mut Resources) {
+        // A dialog that returned (chosen, cancelled or failed) is done: forget
+        // it, or its button would stay disabled.
+        if let Some(r) = self.pick_client.as_mut().and_then(Job::poll) {
             self.pick_client = None;
-            self.set_client(settings, path);
-        }
-        if let Some(Ok(Some(path))) = self.pick_pack.as_mut().and_then(Job::poll) {
-            self.pick_pack = None;
-            if settings.resource_sources.is_empty()
-                && let Some(i) = resources.installations.first()
-            {
-                settings.resource_sources.push(i.jar.clone());
+            if let Ok(Some(path)) = r {
+                self.set_client(settings, path);
             }
-            settings.resource_sources.push(path);
-            self.resources_changed = true;
+        }
+        if let Some(r) = self.pick_pack.as_mut().and_then(Job::poll) {
+            self.pick_pack = None;
+            if let Ok(Some(path)) = r {
+                if settings.resource_sources.is_empty()
+                    && let Some(i) = resources.installations.first()
+                {
+                    settings.resource_sources.push(i.jar.clone());
+                }
+                settings.resource_sources.push(path);
+                self.resources_changed = true;
+            }
         }
         if !self.open {
             return;
@@ -84,7 +83,7 @@ impl SettingsWindow {
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "Litestudio n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
+                    "Survivatica n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
                      depuis ton installation de Minecraft ou téléchargés depuis les serveurs officiels.",
                 )
                 .color(color::TEXT_DIM)
@@ -245,6 +244,9 @@ impl SettingsWindow {
                 ui.label("Occlusion ambiante");
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.ambient_occlusion, 0.0..=1.0).show_value(false)).changed();
+                ui.end_row();
+                ui.label("Brouillard de distance");
+                ui.checkbox(&mut settings.fog, "");
                 ui.end_row();
                 ui.label("Taille de l'interface");
                 let r = ui.add(

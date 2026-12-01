@@ -135,3 +135,84 @@ fn source_regions_round_trip_blocks() {
     assert_eq!(back.block_count(), 3);
     assert_eq!(back.source_boxes, s.source_boxes);
 }
+
+#[test]
+fn cave_air_and_void_air_are_air() {
+    use crate::{BlockState, Litematic, Region};
+    let mut region = Region::new("r", IVec3::ZERO, glam::UVec3::new(3, 1, 1));
+    region.palette = vec![
+        BlockState::air(),
+        BlockState::simple("minecraft:void_air"),
+        BlockState::simple("minecraft:cave_air"),
+        BlockState::simple("minecraft:stone"),
+    ];
+    region.blocks = vec![1, 2, 3];
+    let lit = Litematic {
+        version: 6,
+        sub_version: None,
+        data_version: 0,
+        metadata: Default::default(),
+        regions: vec![region],
+    };
+    let s = Structure::from_litematic(&lit).unwrap();
+    assert_eq!(s.block_count(), 1);
+    assert_eq!(s.palette[s.states[0] as usize].name(), "stone");
+}
+
+#[test]
+fn identical_overlaps_keep_one_tile_entity_and_tick_per_position() {
+    let mut a = region("a", IVec3::ZERO, IVec3::splat(2));
+    a.palette.push(BlockState::simple("chest"));
+    a.blocks[0] = 1;
+    let mut te = Compound::new();
+    te.insert("id".into(), Tag::String("minecraft:chest".into()));
+    for k in ["x", "y", "z"] {
+        te.insert(k.into(), Tag::Int(0));
+    }
+    a.tile_entities.push(te.clone());
+    a.block_ticks.push(te.clone());
+    a.fluid_ticks.push(te);
+    let b = a.clone();
+    let lit = Litematic {
+        version: 7,
+        sub_version: Some(1),
+        data_version: 1,
+        metadata: Metadata::default(),
+        regions: vec![a, b],
+    };
+    let s = Structure::from_litematic(&lit).unwrap();
+    assert_eq!(s.block_count(), 1);
+    assert_eq!((s.tile_entities.len(), s.block_ticks.len(), s.fluid_ticks.len()), (1, 1, 1));
+}
+
+#[test]
+fn tile_entities_beyond_the_coordinate_limit_are_rejected() {
+    let mut r = region("r", IVec3::ZERO, IVec3::ONE);
+    let mut te = Compound::new();
+    te.insert("x".into(), Tag::Long(1 << 40));
+    te.insert("y".into(), Tag::Int(0));
+    te.insert("z".into(), Tag::Int(0));
+    r.tile_entities.push(te);
+    let lit = Litematic {
+        version: 7,
+        sub_version: Some(1),
+        data_version: 1,
+        metadata: Metadata::default(),
+        regions: vec![r],
+    };
+    assert!(matches!(Structure::from_litematic(&lit), Err(Error::Format(_))));
+}
+
+#[test]
+fn a_block_array_that_does_not_match_the_size_is_an_error_not_a_panic() {
+    let mut r = region("r", IVec3::ZERO, IVec3::splat(2));
+    r.blocks.truncate(3);
+    let lit = Litematic {
+        version: 7,
+        sub_version: Some(1),
+        data_version: 1,
+        metadata: Metadata::default(),
+        regions: vec![r],
+    };
+    assert!(matches!(Structure::from_litematic(&lit), Err(Error::Format(_))));
+}

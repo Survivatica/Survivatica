@@ -13,9 +13,11 @@ use litestudio_schematic::{BlockBox, Structure};
 
 use crate::document::{DocView, Document, Preview};
 use crate::jobs::Job;
+use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
-    Action, InspectTool, Page, PageContext, ProgressTool, ReplaceTool, SettingsWindow, SplitTool, ViewFilters, home,
+    Action, InspectTool, Page, PageContext, ProgressTool, PruneTool, REPLACE_PREVIEW, ReplacePage, SettingsWindow,
+    SplitTool, ViewFilters, home,
 };
 use crate::resources::{self, IconKey, Resources};
 use crate::settings::Settings;
@@ -24,12 +26,35 @@ use crate::viewport::{self, ViewPreset, Viewport3d};
 use crate::{dialogs, icons};
 
 /// Why a view is being (re)built in the background.
+#[derive(PartialEq)]
 enum ViewJob {
     Commit(String),
     Undo,
     Redo,
     Preview(String),
     Rebake,
+}
+
+impl ViewJob {
+    /// Changes the document's content: must not be replaced by another job.
+    fn edits(&self) -> bool {
+        matches!(self, ViewJob::Commit(_) | ViewJob::Undo | ViewJob::Redo)
+    }
+}
+
+/// A view being built for one document.
+struct ViewTask {
+    kind: ViewJob,
+    /// `Document::id` it was started for.
+    doc: u64,
+    job: Job<DocView>,
+}
+
+/// A file being written: for which document, with which content.
+struct ExportTask {
+    doc: u64,
+    structure: Arc<Structure>,
+    job: Job<PathBuf>,
 }
 
 /// A question that blocks until the user answers.
@@ -48,14 +73,15 @@ pub struct LitestudioApp {
     loading: Option<Job<Document>>,
     open_dialog: Option<Job<Option<PathBuf>>>,
     export_dialog: Option<Job<Option<PathBuf>>>,
-    export_write: Option<Job<PathBuf>>,
-    view_job: Option<(ViewJob, Job<DocView>)>,
+    export_write: Option<ExportTask>,
+    view_job: Option<ViewTask>,
     viewport: Viewport3d,
     filters: ViewFilters,
     layer_value: i32,
     resources: Resources,
     inspect: InspectTool,
-    replace: ReplaceTool,
+    replace: ReplacePage,
+    prune: PruneTool,
     split: SplitTool,
     progress: ProgressTool,
     settings_window: SettingsWindow,
@@ -63,6 +89,7 @@ pub struct LitestudioApp {
     show_help: bool,
     allow_close: bool,
     notifications: Notifications,
+    locator: Option<Locator>,
 }
 
 impl LitestudioApp {
@@ -70,7 +97,8 @@ impl LitestudioApp {
         theme::install(&cc.egui_ctx);
         let gpu = cc.wgpu_render_state.clone().ok_or("le rendu wgpu n'est pas disponible")?;
         viewport::install_renderer(&gpu);
-        let settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, Settings::KEY)).unwrap_or_default();
+        let settings: Settings =
+            cc.storage.and_then(|s| eframe::get_value::<Settings>(s, Settings::KEY)).unwrap_or_default().sanitized();
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sources = if settings.flat_colours { Vec::new() } else { settings.resource_sources.clone() };
         let mut app = Self {
@@ -89,13 +117,15 @@ impl LitestudioApp {
             filters: ViewFilters::default(),
             layer_value: 0,
             inspect: InspectTool::default(),
-            replace: ReplaceTool::default(),
+            replace: ReplacePage::default(),
+            prune: PruneTool::default(),
             progress: ProgressTool::default(),
             settings_window: SettingsWindow::default(),
             confirm: None,
             show_help: false,
             allow_close: false,
             notifications: Notifications::default(),
+            locator: None,
         };
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
@@ -123,8 +153,13 @@ impl LitestudioApp {
 
     // ---------------------------------------------------------------- files
 
+    /// Unsaved changes, or an edit still being applied.
+    fn has_unsaved_changes(&self) -> bool {
+        self.doc.as_ref().is_some_and(Document::is_dirty) || self.view_job.as_ref().is_some_and(|t| t.kind.edits())
+    }
+
     fn request_open(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if self.doc.as_ref().is_some_and(|d| d.dirty) {
+        if self.has_unsaved_changes() {
             self.confirm = Some(Confirm::Open(path));
         } else {
             self.open(ctx, path);
@@ -143,6 +178,14 @@ impl LitestudioApp {
     }
 
     fn start_view_job(&mut self, ctx: &egui::Context, kind: ViewJob, structure: Arc<Structure>) {
+        let Some(doc) = self.doc.as_ref().map(|d| d.id) else { return };
+        // An edit being applied is never replaced: it would be lost.
+        if self.view_job.as_ref().is_some_and(|t| t.kind.edits()) {
+            if kind.edits() {
+                self.notifications.push(Level::Info, "Une modification est en cours : réessaie dans un instant");
+            }
+            return;
+        }
         let (packs, generation) = self.bake_source();
         let label = match &kind {
             ViewJob::Commit(l) | ViewJob::Preview(l) => l.clone(),
@@ -151,22 +194,19 @@ impl LitestudioApp {
             ViewJob::Rebake => "Application des textures".into(),
         };
         let job = Job::spawn(label, ctx, move |_| DocView::build(structure, packs.as_deref(), generation));
-        self.view_job = Some((kind, job));
+        self.view_job = Some(ViewTask { kind, doc, job });
     }
 
     fn export(&mut self, ctx: &egui::Context, path: PathBuf) {
         let Some(doc) = &self.doc else { return };
+        if self.export_write.is_some() {
+            return;
+        }
         let structure = doc.structure().clone();
         let names: Vec<String> = doc.regions.iter().map(|r| r.name.clone()).collect();
-        self.export_write = Some(Job::spawn("Export", ctx, move |_| {
-            let path = if path.extension().is_none() { path.with_extension("litematic") } else { path };
-            let regions = structure.source_output_regions(&names);
-            let mut meta = structure.metadata.clone();
-            meta.time_modified = now_millis();
-            let lit = structure.to_litematic(&regions, meta).map_err(|e| e.to_string())?;
-            lit.write(&path).map_err(|e| e.to_string())?;
-            Ok(path)
-        }));
+        let content = structure.clone();
+        let job = Job::spawn("Export", ctx, move |_| crate::document::write_litematic(&content, &names, path, true));
+        self.export_write = Some(ExportTask { doc: doc.id, structure, job });
     }
 
     // ---------------------------------------------------------------- polling
@@ -185,9 +225,9 @@ impl LitestudioApp {
                 Err(e) => self.notifications.push(Level::Error, e),
             }
         }
-        if let Some(result) = self.view_job.as_mut().and_then(|(_, j)| j.poll()) {
-            let (kind, _) = self.view_job.take().expect("polled above");
-            match (result, self.doc.as_mut()) {
+        if let Some(result) = self.view_job.as_mut().and_then(|t| t.job.poll()) {
+            let ViewTask { kind, doc: for_doc, .. } = self.view_job.take().expect("polled above");
+            match (result, self.doc.as_mut().filter(|d| d.id == for_doc)) {
                 (Ok(view), Some(doc)) => {
                     match kind {
                         ViewJob::Commit(label) => {
@@ -214,19 +254,25 @@ impl LitestudioApp {
                 self.export(ctx, path);
             }
         }
-        if let Some(result) = self.export_write.as_mut().and_then(Job::poll) {
-            self.export_write = None;
+        if let Some(result) = self.export_write.as_mut().and_then(|t| t.job.poll()) {
+            let ExportTask { doc: for_doc, structure, .. } = self.export_write.take().expect("polled above");
             match result {
                 Ok(path) => {
-                    if let Some(doc) = &mut self.doc {
-                        doc.dirty = false;
-                        doc.path = path.clone();
+                    // What was written is the file's content now (still dirty if
+                    // the document changed meanwhile).
+                    if let Some(doc) = self.doc.as_mut().filter(|d| d.id == for_doc) {
+                        doc.mark_saved(path.clone(), structure);
                     }
                     self.settings.push_recent(path.clone());
                     self.notifications.push(Level::Success, format!("Enregistré : {}", path.display()));
-                    if matches!(self.confirm, Some(Confirm::Quit)) {
-                        self.allow_close = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // The question that asked for this export can go on.
+                    match self.confirm.take() {
+                        Some(Confirm::Quit) => {
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Some(Confirm::Open(next)) if !self.has_unsaved_changes() => self.open(ctx, next),
+                        other => self.confirm = other,
                     }
                 }
                 Err(e) => self.notifications.push(Level::Error, e),
@@ -258,10 +304,16 @@ impl LitestudioApp {
 
     fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
         self.settings.push_recent(doc.path.clone());
+        // Whatever was being built belonged to the previous document.
+        self.view_job = None;
+        self.viewport.picking = false;
+        self.locator = None;
+        self.viewport.set_highlight(None);
         self.filters = ViewFilters::default();
         self.viewport.attach(ctx, &self.gpu, doc.shown(), true);
         self.split.reset();
-        self.replace = ReplaceTool::default();
+        self.replace = ReplacePage::default();
+        self.prune = PruneTool::default();
         self.progress = ProgressTool::default();
         self.inspect = InspectTool::default();
         self.notifications.push(
@@ -292,7 +344,10 @@ impl LitestudioApp {
                 }
                 Action::Open(path) => self.request_open(ctx, path),
                 Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
-                Action::Navigate(page) => self.page = page,
+                Action::Navigate(page) => {
+                    self.page = page;
+                    self.viewport.picking = false;
+                }
                 Action::Notify(level, text) => self.notifications.push(level, text),
                 Action::Edit { label, structure } => self.start_view_job(ctx, ViewJob::Commit(label), structure),
                 Action::Undo => {
@@ -313,6 +368,7 @@ impl LitestudioApp {
                     self.start_view_job(ctx, ViewJob::Preview(label), structure);
                 }
                 Action::Preview(None) => {
+                    self.drop_pending_preview();
                     if let Some(doc) = &mut self.doc
                         && doc.preview.take().is_some()
                     {
@@ -322,15 +378,44 @@ impl LitestudioApp {
                 Action::ExportDialog => {
                     if let Some(doc) = &self.doc
                         && self.export_dialog.is_none()
+                        && self.export_write.is_none()
                     {
                         let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        let name =
-                            if doc.dirty { format!("{stem}_modifié.litematic") } else { format!("{stem}.litematic") };
+                        let name = if doc.is_dirty() {
+                            format!("{stem}_modifié.litematic")
+                        } else {
+                            format!("{stem}.litematic")
+                        };
                         self.export_dialog = Some(dialogs::save_schematic(ctx, name));
                     }
                 }
                 Action::OpenSettings => self.settings_window.open = true,
+                Action::Locate(request) => {
+                    self.drop_pending_preview();
+                    if let Some(doc) = &mut self.doc {
+                        if doc.preview.take().is_some() {
+                            self.viewport.attach(ctx, &self.gpu, doc.shown(), false);
+                        }
+                        // The blocks must be seen wherever they are: drop the view
+                        // filters (shown regions, isolated blocks, layer).
+                        if self.filters != ViewFilters::default() {
+                            self.filters = ViewFilters::default();
+                            self.notifications
+                                .push(Level::Info, "Filtres de vue retirés pour montrer tous les blocs cherchés");
+                        }
+                        let structure = doc.structure().clone();
+                        self.locator = Some(Locator::new(ctx, request, structure, doc.revision));
+                        self.page = Page::Inspect;
+                    }
+                }
             }
+        }
+    }
+
+    /// A preview still being built would show up after it was closed.
+    fn drop_pending_preview(&mut self) {
+        if self.view_job.as_ref().is_some_and(|t| matches!(t.kind, ViewJob::Preview(_))) {
+            self.view_job = None;
         }
     }
 
@@ -345,6 +430,8 @@ impl LitestudioApp {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let cmd = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
         let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
+        // In a text field, Ctrl+Z / Ctrl+Y undo the text, not the document.
+        let typing = ctx.egui_wants_keyboard_input();
         ctx.input_mut(|i| {
             if i.consume_shortcut(&cmd(Key::O)) {
                 actions.push(Action::OpenDialog);
@@ -352,10 +439,10 @@ impl LitestudioApp {
             if i.consume_shortcut(&cmd(Key::S)) {
                 actions.push(Action::ExportDialog);
             }
-            if i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y)) {
+            if !typing && (i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y))) {
                 actions.push(Action::Redo);
             }
-            if i.consume_shortcut(&cmd(Key::Z)) {
+            if !typing && i.consume_shortcut(&cmd(Key::Z)) {
                 actions.push(Action::Undo);
             }
             if i.consume_shortcut(&cmd(Key::Comma)) {
@@ -365,8 +452,12 @@ impl LitestudioApp {
                 self.show_help = !self.show_help;
             }
         });
-        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || self.page == Page::Home {
+        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || matches!(self.page, Page::Home | Page::Replace) {
             return;
+        }
+        let isolate = ctx.input(|i| i.key_pressed(Key::I) && !i.modifiers.command);
+        if isolate && let Some(h) = self.viewport.hover {
+            self.toggle_hovered_type(h.state);
         }
         let (frame, up, down, presets) = ctx.input(|i| {
             (
@@ -397,21 +488,30 @@ impl LitestudioApp {
         }
     }
 
+    /// Add the type of the block `state` (of the shown view) to the visible
+    /// blocks, or remove it.
+    fn toggle_hovered_type(&mut self, state: u32) {
+        let Some(doc) = &self.doc else { return };
+        let palette = &doc.shown().structure.palette;
+        let Some(block) = palette.get(state as usize) else { return };
+        let id = block.id().to_owned();
+        let shown = self.filters.toggle_block_type(&id);
+        let name = crate::pages::short_id(&id);
+        let text = if shown { format!("Filtre : {name} ajouté") } else { format!("Filtre : {name} retiré") };
+        self.notifications.push(Level::Info, text);
+    }
+
     // ---------------------------------------------------------------- layout
 
     fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
-            ui.label(theme::icon(icons::CUBE_FOCUS, 26.0).color(color::ACCENT)).on_hover_text("Litestudio");
+            ui.add(egui::Image::new(&self.resources.logo).fit_to_exact_size(Vec2::splat(36.0)))
+                .on_hover_text(crate::branding::NAME);
             ui.add_space(14.0);
             let has_doc = self.doc.is_some();
-            for (page, glyph) in [
-                (Page::Home, icons::HOUSE),
-                (Page::Inspect, icons::CUBE),
-                (Page::Replace, icons::SWAP),
-                (Page::Split, icons::SCISSORS),
-                (Page::Progress, icons::FLAG_CHECKERED),
-            ] {
+            for page in [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split] {
+                let glyph = page.icon();
                 let enabled = page == Page::Home || has_doc;
                 let selected = self.page == page && enabled;
                 let r = ui
@@ -443,7 +543,7 @@ impl LitestudioApp {
             match &self.doc {
                 Some(doc) => {
                     ui.label(RichText::new(doc.title()).strong().size(15.0));
-                    if doc.dirty {
+                    if doc.is_dirty() {
                         ui.label(RichText::new("●").color(color::WARNING)).on_hover_text("Modifications non exportées");
                     }
                     ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
@@ -452,7 +552,7 @@ impl LitestudioApp {
                     }
                 }
                 None => {
-                    ui.label(RichText::new("Litestudio").strong().size(15.0));
+                    ui.label(RichText::new(crate::branding::NAME).strong().size(15.0));
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -495,7 +595,7 @@ impl LitestudioApp {
                     .loading
                     .as_ref()
                     .map(|j| (j.label.clone(), j.progress()))
-                    .or_else(|| self.view_job.as_ref().map(|(_, j)| (j.label.clone(), -1.0)))
+                    .or_else(|| self.view_job.as_ref().map(|t| (t.job.label.clone(), -1.0)))
                     .or_else(|| self.split.progress().map(|p| ("Découpage".to_owned(), p)))
                     .or_else(|| self.resources.busy_label().map(|(l, p)| (l.to_owned(), p)))
                     .or_else(|| self.viewport.streaming_progress().map(|p| ("Construction des meshes".to_owned(), p)));
@@ -540,15 +640,32 @@ impl LitestudioApp {
             {
                 self.filters.layer = None;
             }
-            if let Some((label, _)) = self.filters.regions.clone()
-                && theme::chip(ui, icons::SELECTION_ALL, &label, true)
-            {
-                self.filters.regions = None;
+            let mut remove_region = None;
+            for (i, (label, _)) in self.filters.regions.iter().enumerate() {
+                if theme::chip(ui, icons::SELECTION_ALL, label, true) {
+                    remove_region = Some(i);
+                }
             }
-            if let Some((label, _)) = self.filters.blocks.clone()
-                && theme::chip(ui, icons::FUNNEL, &label, true)
+            if let Some(i) = remove_region {
+                self.filters.regions.remove(i);
+            }
+            let mut remove_block = None;
+            for (i, (label, _)) in self.filters.blocks.iter().enumerate() {
+                if theme::chip(ui, icons::FUNNEL, label, true) {
+                    remove_block = Some(i);
+                }
+            }
+            if let Some(i) = remove_block {
+                self.filters.blocks.remove(i);
+            }
+            if self.filters.regions.len() + self.filters.blocks.len() > 1
+                && ui
+                    .small_button("Tout effacer")
+                    .on_hover_text("Retirer tous les filtres de blocs et de régions")
+                    .clicked()
             {
-                self.filters.blocks = None;
+                self.filters.regions.clear();
+                self.filters.blocks.clear();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.doc.is_some() {
@@ -645,6 +762,8 @@ impl LitestudioApp {
                     ("Ctrl+,", "Paramètres"),
                     ("V", "Orbite ↔ vol libre"),
                     ("F", "Recadrer sur la construction"),
+                    ("Clic molette / I", "Ajouter le bloc survolé aux blocs visibles (ou l'en retirer)"),
+                    ("Échap", "Annuler le choix d'un bloc dans la vue 3D"),
                     ("1 2 3 4", "Vue isométrique, dessus, face, côté"),
                     ("Page préc. / suiv.", "Vue par couche : monter / descendre"),
                     ("ZQSD / WASD", "Vol libre : se déplacer"),
@@ -682,10 +801,9 @@ impl LitestudioApp {
             });
         });
         if export {
+            // The question stays until the export is written: then the app
+            // quits or opens the other file.
             actions.push(Action::ExportDialog);
-            if !quitting {
-                self.confirm = None;
-            }
         } else if discard {
             match self.confirm.take() {
                 Some(Confirm::Open(path)) => self.open(ctx, path),
@@ -704,10 +822,7 @@ impl LitestudioApp {
 impl eframe::App for LitestudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.allow_close
-            && self.doc.as_ref().is_some_and(|d| d.dirty)
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.has_unsaved_changes() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Quit);
         }
@@ -744,26 +859,32 @@ impl eframe::App for LitestudioApp {
             resources: &mut self.resources,
             actions: &mut actions,
         };
-        if workspace {
+        // Replace is a full page; the other tools sit beside the 3D view.
+        let full_page = workspace && page == Page::Replace;
+        if workspace && !full_page {
             egui::Panel::right("tool")
                 .resizable(true)
                 .default_size(380.0)
                 .size_range(320.0..=620.0)
                 .frame(egui::Frame::new().fill(color::PANEL).inner_margin(egui::Margin::same(14)))
                 .show(ui, |ui| {
-                    ui.heading(page.title());
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(page.icon(), 22.0).color(color::ACCENT));
+                        ui.heading(page.title());
+                    });
                     ui.add_space(6.0);
                     match page {
                         Page::Inspect => self.inspect.panel(ui, &mut cx),
-                        Page::Replace => self.replace.panel(ui, &mut cx),
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
-                        Page::Home => {}
+                        Page::Prune => self.prune.panel(ui, &mut cx),
+                        Page::Home | Page::Replace => {}
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
             // wrong blocks while previewing the progress result.
             let mut overlays = self.split.tick(&mut cx, page == Page::Split);
+            self.progress.tick(&mut cx);
             overlays.extend(self.progress.overlays(&cx));
             cx.viewport.set_overlays(overlays);
         }
@@ -773,20 +894,50 @@ impl eframe::App for LitestudioApp {
                 home::show(ui, &mut cx);
                 return;
             }
+            if full_page {
+                self.replace.page(ui, &mut cx);
+                return;
+            }
             let Some(doc) = cx.doc else { return };
             let view = doc.shown();
-            cx.viewport.set_filter(&ctx, view, cx.filters.to_filter());
+            let diagonal = view.world.bounds().map_or(64.0, |b| b.size().as_vec3().length());
+            cx.viewport.settings.fog_density =
+                if cx.settings.fog { litestudio_render::RenderSettings::fog_for_size(diagonal) } else { 0.0 };
+            cx.viewport.set_filter(&ctx, view, cx.filters.to_filter(&view.structure.palette));
             let response = cx.viewport.show(ui, cx.gpu, view);
-            toolbar = Some((response.rect, view.world.bounds()));
+            toolbar = Some((response.rect, view.world.bounds(), doc.preview.as_ref().map(|p| p.label.clone())));
         });
-        if let Some((rect, bounds)) = toolbar {
+        let viewport_rect = toolbar.as_ref().map(|t| t.0);
+        if let Some(h) = self.viewport.middle_clicked.take() {
+            self.toggle_hovered_type(h.state);
+        }
+        if let Some((rect, bounds, preview)) = toolbar {
             egui::Area::new(egui::Id::unique("viewport-toolbar"))
                 .fixed_pos(rect.min)
                 .order(egui::Order::Middle)
                 .show(&ctx, |ui| self.viewport_toolbar(ui, rect, bounds));
+            if let Some(label) = preview
+                && self.locator.is_none()
+            {
+                preview_banner(&ctx, rect, &label, &mut actions);
+            }
+        }
+        // Block locator: zones, camera, highlight, before / after.
+        if let (Some(loc), Some(doc)) = (&mut self.locator, &self.doc) {
+            let mut keep = !loc.is_stale(doc.revision);
+            if keep {
+                loc.update(&ctx, &mut self.viewport);
+                if let Some(rect) = viewport_rect {
+                    keep = loc.show(&ctx, rect, &mut self.viewport, doc.structure(), &mut actions);
+                }
+            }
+            if !keep {
+                self.viewport.set_highlight(None);
+                self.locator = None;
+            }
         }
 
-        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &mut actions);
+        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources);
         if self.settings_window.take_changed() {
             self.apply_view_settings();
             ctx.set_zoom_factor(self.settings.ui_scale);
@@ -809,6 +960,37 @@ impl eframe::App for LitestudioApp {
     }
 }
 
+/// Floating banner at the bottom of the 3D view while a preview replaces the document.
+fn preview_banner(ctx: &egui::Context, rect: egui::Rect, label: &str, actions: &mut Vec<Action>) {
+    egui::Area::new(egui::Id::unique("preview-banner"))
+        .pivot(egui::Align2::CENTER_BOTTOM)
+        .fixed_pos(egui::pos2(rect.center().x, rect.max.y - 16.0))
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(color::CARD.gamma_multiply(0.96))
+                .stroke(egui::Stroke::new(1.0, color::INFO.gamma_multiply(0.6)))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(theme::icon(icons::EYE, 16.0).color(color::INFO));
+                        ui.label(RichText::new(format!("Aperçu : {label}")).strong());
+                        ui.label(RichText::new("rien n'est encore modifié").color(color::TEXT_DIM).size(12.0));
+                        if label == REPLACE_PREVIEW
+                            && ui.button(format!("{}  Retour au remplacement", icons::SWAP)).clicked()
+                        {
+                            actions.push(Action::Preview(None));
+                            actions.push(Action::Navigate(Page::Replace));
+                        }
+                        if ui.button(format!("{}  Fermer l'aperçu", icons::X)).clicked() {
+                            actions.push(Action::Preview(None));
+                        }
+                    });
+                });
+        });
+}
+
 fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response {
     let fg = if selected { color::ACCENT } else { color::TEXT_DIM };
     let button = egui::Button::new(theme::icon(glyph, 22.0).color(fg))
@@ -826,10 +1008,6 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
 /// Hooks for the offscreen UI snapshot test.
 #[cfg(test)]
 impl LitestudioApp {
@@ -839,6 +1017,19 @@ impl LitestudioApp {
 
     pub fn navigate_for_test(&mut self, page: Page) {
         self.page = page;
+    }
+
+    pub fn replace_page_for_test(&mut self) -> &mut ReplacePage {
+        &mut self.replace
+    }
+
+    /// Captures without the toasts over the 3D view.
+    pub fn clear_toasts_for_test(&mut self) {
+        self.notifications = Notifications::default();
+    }
+
+    pub fn prune_tool_for_test(&mut self) -> &mut PruneTool {
+        &mut self.prune
     }
 
     pub fn split_tool_for_test(&mut self) -> &mut SplitTool {
@@ -851,6 +1042,10 @@ impl LitestudioApp {
 
     /// Run one frame of the progress tool so its background work advances
     /// even when it is not the visible tool.
+    pub fn prune_busy_for_test(&self) -> bool {
+        self.prune.is_busy_for_test()
+    }
+
     pub fn progress_busy_for_test(&self) -> bool {
         self.progress.is_busy_for_test()
     }
@@ -876,10 +1071,27 @@ impl LitestudioApp {
         self.split.start(&mut cx);
     }
 
+    pub fn locate_for_test(&mut self, ctx: &egui::Context, request: crate::locator::LocateRequest, highlight: bool) {
+        self.apply(ctx, vec![Action::Locate(request)]);
+        if let Some(l) = &mut self.locator {
+            l.highlight = highlight;
+        }
+    }
+
+    pub fn close_locator_for_test(&mut self) {
+        self.locator = None;
+        self.viewport.set_highlight(None);
+    }
+
+    pub fn replace_page_busy_for_test(&self) -> bool {
+        self.replace.colors_busy_for_test()
+    }
+
     /// Nothing loading, meshing, splitting or baking.
     pub fn is_idle_for_test(&self) -> bool {
         self.loading.is_none()
             && self.view_job.is_none()
+            && self.locator.as_ref().is_none_or(|l| !l.searching())
             && self.viewport.streaming_progress().is_none()
             && self.split.progress().is_none()
             && self.resources.busy_label().is_none()

@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -16,7 +17,7 @@ const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manif
 pub struct Installation {
     pub jar: PathBuf,
     pub version: String,
-    /// Where it was found ("Minecraft Launcher", "Prism Launcher", "Litestudio cache"...).
+    /// Where it was found ("Minecraft Launcher", "Prism Launcher", "cache Survivatica"...).
     pub source: String,
 }
 
@@ -90,7 +91,7 @@ pub fn cached_clients() -> Vec<Installation> {
         .filter(|p| p.extension().is_some_and(|e| e == "jar"))
         .filter_map(|jar| {
             let version = jar.file_stem()?.to_string_lossy().into_owned();
-            Some(Installation { jar, version, source: "Litestudio cache".into() })
+            Some(Installation { jar, version, source: "cache Survivatica".into() })
         })
         .collect()
 }
@@ -134,8 +135,30 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
 }
 
+/// HTTP agent with timeouts: ureq has none by default, so a stalled
+/// connection would block forever. Each read gives up after a minute without
+/// data (so cancelling is noticed), and the whole exchange after ten minutes,
+/// plenty for a ~30 MB client jar.
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_global(Some(Duration::from_secs(600)))
+        .build()
+        .into()
+}
+
+/// Whether `version` looks like a Minecraft version id (`1.21.11`,
+/// `26.4-pre-2`...), safe to use as a file name.
+pub fn is_valid_version_id(version: &str) -> bool {
+    !version.is_empty()
+        && !version.starts_with('.')
+        && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 fn get_json(url: &str) -> Result<Value> {
-    let mut resp = ureq::get(url).call().map_err(|e| AssetError::Network(e.to_string()))?;
+    let mut resp = agent().get(url).call().map_err(|e| AssetError::Network(e.to_string()))?;
     let text = resp.body_mut().read_to_string().map_err(|e| AssetError::Network(e.to_string()))?;
     serde_json::from_str(&text).map_err(|e| AssetError::Invalid(format!("{url}: {e}")))
 }
@@ -183,6 +206,10 @@ pub fn sha1_file(path: &Path) -> Result<String> {
 /// verifying its SHA-1. Reuses a previous valid download (a `.sha1` sidecar
 /// records the verified hash, so no network is needed then).
 pub fn download_client(version: &str, progress: &dyn Fn(f32), cancel: &AtomicBool) -> Result<PathBuf> {
+    // The id becomes a file name: no separators, no `..`.
+    if !is_valid_version_id(version) {
+        return Err(AssetError::UnknownVersion(version.to_owned()));
+    }
     let dir = cache_dir().join("versions");
     std::fs::create_dir_all(&dir).map_err(|e| AssetError::io(&dir, e))?;
     let jar = dir.join(format!("{version}.jar"));
@@ -213,7 +240,7 @@ pub fn download_client(version: &str, progress: &dyn Fn(f32), cancel: &AtomicBoo
 
     let part = dir.join(format!("{version}.jar.part"));
     let result = (|| -> Result<()> {
-        let resp = ureq::get(&url).call().map_err(|e| AssetError::Network(e.to_string()))?;
+        let resp = agent().get(&url).call().map_err(|e| AssetError::Network(e.to_string()))?;
         let mut reader = resp.into_body().into_reader();
         let mut file = std::fs::File::create(&part).map_err(|e| AssetError::io(&part, e))?;
         let mut hasher = sha1_smol::Sha1::new();
@@ -230,6 +257,9 @@ pub fn download_client(version: &str, progress: &dyn Fn(f32), cancel: &AtomicBoo
             file.write_all(&buf[..n]).map_err(|e| AssetError::io(&part, e))?;
             hasher.update(&buf[..n]);
             done += n as u64;
+            if done > size {
+                return Err(AssetError::Invalid(format!("{url}: more than the {size} bytes announced")));
+            }
             progress((done as f32 / size.max(1) as f32).min(1.0));
         }
         file.flush().map_err(|e| AssetError::io(&part, e))?;
@@ -271,6 +301,18 @@ mod tests {
         assert_eq!(parse_manifest(&m), vec![("26.3".into(), "u1".into()), ("1.21.11".into(), "u2".into())]);
         let v = json!({"downloads": {"client": {"url": "https://x/client.jar", "sha1": "abc", "size": 42}}});
         assert_eq!(parse_client_download(&v), Some(("https://x/client.jar".into(), "abc".into(), 42)));
+    }
+
+    #[test]
+    fn version_ids_are_safe_file_names() {
+        for ok in ["1.21.11", "26.4-pre-2", "1.8.9", "23w13a_or_b", "rd-132211"] {
+            assert!(is_valid_version_id(ok), "{ok}");
+        }
+        for bad in ["", "..", ".", "../evil", "1.21/../../x", "a\\b", "1.21 ", "é", ".hidden"] {
+            assert!(!is_valid_version_id(bad), "{bad}");
+        }
+        let cancel = AtomicBool::new(false);
+        assert!(matches!(download_client("../../etc", &|_| {}, &cancel), Err(AssetError::UnknownVersion(_))));
     }
 
     #[test]

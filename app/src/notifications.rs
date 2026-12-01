@@ -1,4 +1,4 @@
-//! Transient toasts in the bottom-right corner.
+//! Transient toasts, centred under the top bar.
 
 use std::time::{Duration, Instant};
 
@@ -26,8 +26,17 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    pub fn push(&mut self, level: Level, text: impl Into<String>) {
+    pub fn push(&mut self, level: Level, text: impl Into<String> + AsRef<str>) {
         let secs = if level == Level::Error { 8 } else { 3 };
+        // Errors fade from the screen: keep them in the log too.
+        if level == Level::Error {
+            log::error!("{}", text.as_ref());
+        }
+        // The same message twice: just extend the first one.
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.text == text.as_ref()) {
+            t.until = Instant::now() + Duration::from_secs(secs);
+            return;
+        }
         // Keep the stack short: the newest three.
         if self.toasts.len() >= 3 {
             self.toasts.remove(0);
@@ -42,8 +51,9 @@ impl Notifications {
             return;
         }
         egui::Area::new(egui::Id::unique("toasts"))
-            // Bottom-left of the viewport: never over the tool panel or the axis gizmo.
-            .anchor(Align2::LEFT_BOTTOM, egui::vec2(80.0, -40.0))
+            // Centred under the top bar: over the 3D view, never over a tool
+            // panel's controls for long (they fade after a few seconds).
+            .anchor(Align2::CENTER_TOP, egui::vec2(32.0, 54.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 let mut dismissed = None;
@@ -57,12 +67,12 @@ impl Notifications {
                         .fill(color::CARD)
                         .stroke(egui::Stroke::new(1.0, c.gamma_multiply(0.6)))
                         .corner_radius(10)
-                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .inner_margin(egui::Margin::symmetric(12, 6))
                         .show(ui, |ui| {
-                            ui.set_max_width(380.0);
+                            ui.set_max_width(520.0);
                             ui.horizontal(|ui| {
-                                ui.label(theme::icon(glyph, 18.0).color(c));
-                                ui.label(RichText::new(&t.text).color(color::TEXT));
+                                ui.label(theme::icon(glyph, 16.0).color(c));
+                                ui.label(RichText::new(&t.text).color(color::TEXT).size(13.0));
                             });
                         })
                         .response
@@ -70,7 +80,7 @@ impl Notifications {
                     if resp.clicked() {
                         dismissed = Some(i);
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                 }
                 if let Some(i) = dismissed {
                     self.toasts.remove(i);

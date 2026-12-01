@@ -242,6 +242,69 @@ pub fn tool_button(ui: &mut Ui, glyph: &str, selected: bool, tooltip: &str) -> e
     ui.add(b).on_hover_text(tooltip)
 }
 
+/// On/off switch.
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let size = Vec2::new(36.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let radius = rect.height() / 2.0;
+    let bg = if *on { color::ACCENT } else { color::WIDGET_BORDER };
+    let p = ui.painter();
+    p.rect_filled(rect, radius, if response.hovered() { bg.gamma_multiply(1.15) } else { bg });
+    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
+    p.circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, if *on { color::BG } else { color::TEXT });
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Small coloured pill (rule names, percentages...).
+pub fn badge(ui: &mut Ui, text: impl Into<String>, fg: Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(fg.gamma_multiply(0.14))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(7, 1))
+        .show(ui, |ui| ui.label(RichText::new(text.into()).color(fg).size(11.5)))
+        .response
+}
+
+/// Colour for a similarity in 0..=1.
+pub fn similarity_color(s: f32) -> Color32 {
+    if s >= 0.85 {
+        color::ACCENT
+    } else if s >= 0.65 {
+        color::WARNING
+    } else {
+        color::ERROR
+    }
+}
+
+/// Bar pinned to the bottom of a tool panel, for its main actions (call it
+/// before the panel's scrolling content).
+pub fn footer<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Panel::bottom(format!("footer-{id}"))
+        .frame(egui::Frame::new().fill(color::PANEL).inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 }))
+        .show_separator_line(true)
+        .show(ui, |ui| ui.with_layout(egui::Layout::top_down(egui::Align::Min), add).inner)
+        .inner
+}
+
+/// Segmented control: one selectable label per option, in a row.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for &(v, label) in options {
+            if ui.selectable_label(*value == v, label).clicked() && *value != v {
+                *value = v;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

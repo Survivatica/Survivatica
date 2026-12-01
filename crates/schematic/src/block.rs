@@ -41,12 +41,18 @@ impl BlockState {
         self.0.id.split_once(':').map_or(&self.0.id, |(_, n)| n)
     }
 
+    /// Namespace, e.g. `minecraft`.
+    pub fn namespace(&self) -> &str {
+        self.0.id.split_once(':').map_or("minecraft", |(ns, _)| ns)
+    }
+
     pub fn is_vanilla(&self) -> bool {
         self.0.id.starts_with("minecraft:")
     }
 
+    /// Air, cave air or void air (all three are empty space in the game).
     pub fn is_air(&self) -> bool {
-        &*self.0.id == "minecraft:air"
+        matches!(&*self.0.id, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
     }
 
     pub fn prop(&self, key: &str) -> Option<&str> {

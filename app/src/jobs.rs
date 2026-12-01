@@ -24,6 +24,11 @@ impl JobHandle {
     pub fn cancel_flag(&self) -> &AtomicBool {
         &self.cancel
     }
+
+    /// The job was cancelled (or dropped): stop as soon as convenient.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 pub struct Job<T> {
@@ -45,7 +50,9 @@ impl<T: Send + 'static> Job<T> {
         std::thread::Builder::new()
             .name("litestudio-job".into())
             .spawn(move || {
-                let result = work(&handle);
+                // A panic (malformed file...) becomes an error with its message.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&handle)))
+                    .unwrap_or_else(|payload| Err(panic_message(payload.as_ref())));
                 // The receiver may be gone if the job was dropped; that's fine.
                 let _ = tx.send(result);
                 handle.ctx.request_repaint();
@@ -70,4 +77,21 @@ impl<T: Send + 'static> Job<T> {
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
+}
+
+/// A job nobody waits for any more stops (if it checks its cancel flag).
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let what = payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "erreur inconnue".to_owned());
+    log::error!("background job panicked: {what}");
+    format!("erreur interne : {what}")
 }

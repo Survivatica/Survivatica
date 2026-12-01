@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use litestudio_materials::MaterialTable;
 use litestudio_schematic::{BlockBox, IVec3};
 
-use crate::{PartitionParams, SplitError};
+use crate::{Grid, PartitionParams, RegionShape, SECTOR_Y_PENALTY, SplitError};
 
 const BIG: f64 = 1000.0;
 const NONE: u32 = u32::MAX;
@@ -25,6 +25,8 @@ pub(crate) struct Run {
 }
 
 pub(crate) struct Ctx<'a> {
+    /// Occupied cells of the whole schematic.
+    pub grid: &'a Grid,
     pub positions: &'a [IVec3],
     pub states: &'a [u32],
     pub table: &'a MaterialTable,
@@ -56,7 +58,8 @@ impl Ctx<'_> {
         if slots > u64::from(self.params.capacity) {
             return false;
         }
-        self.params.max_span.is_none_or(|ms| dims.x <= ms as i32 && dims.z <= ms as i32)
+        let within = |d: i32, ms: u32| u32::try_from(d).is_ok_and(|d| d <= ms);
+        self.params.max_span.is_none_or(|ms| within(dims.x, ms) && within(dims.z, ms))
     }
 
     fn leaf(&self, bounds: BlockBox, idx: Vec<u32>) -> Leaf {
@@ -92,6 +95,15 @@ impl Ctx<'_> {
             let dims = leaf.content.map_or(IVec3::ZERO, |c| c.size());
             let cut = if self.fits(leaf.slots, dims) { None } else { self.best_cut(&leaf, fill) };
             match cut {
+                None if leaf.slots > u64::from(self.params.capacity) => {
+                    // Only a single block cannot be cut further.
+                    let at = leaf.content.map_or(bounds.min, |c| c.min);
+                    return Err(SplitError::BlockOverCapacity {
+                        at,
+                        slots: leaf.slots,
+                        capacity: self.params.capacity,
+                    });
+                }
                 None => {
                     self.done_blocks.fetch_add(leaf.idx.len() as u64, Ordering::Relaxed);
                     leaves.push(leaf);
@@ -243,7 +255,26 @@ impl Ctx<'_> {
                 sweep(&mut (1..l).rev(), &mut dims_q, &mut gap_q, &|k| k - 1);
             }
 
-            let y_bonus = if a == 1 { p.y_bonus } else { 0.0 };
+            // Touching block pairs across every plane (both blocks in this node).
+            let mut contact = vec![0u32; cuts];
+            if p.w_contact > 0.0 {
+                let mut step = IVec3::ZERO;
+                step[a] = 1;
+                for (j, &i) in leaf.idx.iter().enumerate() {
+                    let k = rel[j][a] as usize;
+                    let q = self.positions[i as usize] + step;
+                    if k < cuts && leaf.bounds.contains(q) && self.grid.has(q) {
+                        contact[k] += 1;
+                    }
+                }
+            }
+            let contact_scale = (leaf.idx.len() as f64).powf(2.0 / 3.0).max(1.0);
+
+            let y_term = match (a, p.shape) {
+                (1, RegionShape::Floors) => -p.y_bonus,
+                (1, RegionShape::Sectors) => SECTOR_Y_PENALTY,
+                _ => 0.0,
+            };
             for k in 0..cuts {
                 let np = self.estimate(sp[k], dims_p[k], fill);
                 let nq = self.estimate(sq[k], dims_q[k], fill);
@@ -252,7 +283,8 @@ impl Ctx<'_> {
                     + p.w_balance * balance
                     + p.w_shape * (shape(dims_p[k], np) + shape(dims_q[k], nq))
                     + p.w_gap * (gap_p[k] + gap_q[k])
-                    - y_bonus;
+                    + p.w_contact * f64::from(contact[k]) / contact_scale
+                    + y_term;
                 if best.is_none_or(|(s, ..)| score < s) {
                     best = Some((score, a, cmin[a] + k as i32 + 1));
                 }

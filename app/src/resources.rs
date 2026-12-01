@@ -38,6 +38,8 @@ pub struct Resources {
     versions_job: Option<Job<Vec<String>>>,
     pub download: Option<Job<PathBuf>>,
     pub icons: IconCache,
+    /// Survivatica's logo.
+    pub logo: egui::TextureHandle,
 }
 
 /// What happened while polling, for the shell to react to.
@@ -62,6 +64,7 @@ impl Resources {
             versions_job: None,
             download: None,
             icons: IconCache::new(ctx),
+            logo: crate::branding::logo_texture(ctx),
         };
         if !sources.is_empty() {
             r.load(ctx, sources);
@@ -136,7 +139,10 @@ impl Resources {
                 Ok(jar) => {
                     self.installations = install::detect_installations();
                     events.push(Event::Downloaded(jar.clone()));
-                    self.load(ctx, vec![jar]);
+                    // The new client replaces the current one; resource packs stay.
+                    let packs = self.sources.iter().skip(1).cloned();
+                    let sources: Vec<PathBuf> = std::iter::once(jar).chain(packs).collect();
+                    self.load(ctx, sources);
                 }
                 Err(e) => events.push(Event::Failed(format!("Téléchargement impossible : {e}"))),
             }

@@ -5,6 +5,7 @@ mod callback;
 mod streamer;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32, PointerButton, Rect, Sense, Stroke};
 use eframe::egui_wgpu::{self, RenderState};
@@ -51,14 +52,24 @@ pub enum ViewPreset {
     Side,
 }
 
+/// What the line buffer was built from: overlays, hovered block, highlight (pointer, colour bits).
+type LinesKey = (Vec<OverlayBox>, Option<IVec3>, Option<(usize, [u32; 4])>);
+
 pub struct Viewport3d {
     pub controller: CameraController,
     pub settings: RenderSettings,
     filter: VisibilityFilter,
     streamer: MeshStreamer,
     pub hover: Option<Hover>,
+    /// Block under the cursor when the middle button was clicked this frame.
+    pub middle_clicked: Option<Hover>,
+    /// A tool waits for a block to be picked (left click); Escape cancels.
+    pub picking: bool,
+    picked: Option<Hover>,
     overlays: Vec<OverlayBox>,
-    shown_lines: Option<(Vec<OverlayBox>, Option<IVec3>)>,
+    /// Highlighted blocks (outlined slightly larger than the blocks) and their colour.
+    highlight: Option<(Arc<[BlockBox]>, [f32; 4])>,
+    shown_lines: Option<LinesKey>,
     frame_times: VecDeque<f32>,
     pub scene_stats: SceneStats,
     pub frame_stats: FrameStats,
@@ -74,7 +85,11 @@ impl Default for Viewport3d {
             filter: VisibilityFilter::default(),
             streamer: MeshStreamer::default(),
             hover: None,
+            middle_clicked: None,
+            picking: false,
+            picked: None,
             overlays: Vec::new(),
+            highlight: None,
             shown_lines: None,
             frame_times: VecDeque::with_capacity(120),
             scene_stats: SceneStats::default(),
@@ -111,10 +126,41 @@ impl Viewport3d {
         self.controller.frame(b.min.as_vec3(), b.max.as_vec3());
     }
 
+    /// Look at `b` from outside the build: the camera stands on the side of
+    /// the box facing away from the build's centre, slightly above, close
+    /// enough for the box to fill most of the view.
+    pub fn look_at(&mut self, b: BlockBox) {
+        let (min, max) = (b.min.as_vec3(), b.max.as_vec3());
+        let center = (min + max) * 0.5;
+        let build = self.content.map_or(center, |c| (c.min.as_vec3() + c.max.as_vec3()) * 0.5);
+        let mut out = Vec3::new(center.x - build.x, 0.0, center.z - build.z);
+        if out.length() < 2.0 {
+            out = Vec3::new(1.0, 0.0, 1.0);
+        }
+        let forward = -out.normalize();
+        let yaw = forward.x.atan2(-forward.z);
+        let radius = (max - min).length().max(6.0) * 0.5;
+        let distance = radius / (self.controller.camera.fov_y * 0.5).tan() * 1.25;
+        self.controller.orbit_to(center, yaw, -0.45, distance);
+    }
+
+    /// Outline these blocks (`None` clears).
+    pub fn set_highlight(&mut self, highlight: Option<(Arc<[BlockBox]>, [f32; 4])>) {
+        self.highlight = highlight;
+    }
+
     pub fn frame_all(&mut self) {
         if let Some(b) = self.content {
             self.frame_box(b);
         }
+    }
+
+    /// Frame `b` from the isometric viewpoint.
+    pub fn frame_iso(&mut self, b: BlockBox) {
+        self.frame_box(b);
+        self.controller.camera.yaw = 0.75;
+        self.controller.camera.pitch = -0.5;
+        self.controller.update(&CameraInput::default());
     }
 
     pub fn preset(&mut self, preset: ViewPreset) {
@@ -139,6 +185,11 @@ impl Viewport3d {
         let affected = self.filter.affected_chunks(&filter, &view.world);
         self.filter = filter;
         self.streamer.request(ctx, &view.world, &view.palette, self.filter.clone(), affected);
+    }
+
+    /// The block picked since the last call, if any.
+    pub fn take_picked(&mut self) -> Option<Hover> {
+        self.picked.take()
     }
 
     pub fn set_overlays(&mut self, overlays: Vec<OverlayBox>) {
@@ -170,6 +221,20 @@ impl Viewport3d {
 
         let moving = self.handle_input(ui, &response, rect, dt);
         self.update_hover(&response, rect, view);
+        self.middle_clicked = if response.clicked_by(PointerButton::Middle) { self.hover } else { None };
+        if self.picking {
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.picking = false;
+            } else if response.clicked_by(PointerButton::Primary)
+                && let Some(h) = self.hover
+            {
+                self.picked = Some(h);
+                self.picking = false;
+            }
+        }
         self.upload(gpu);
         self.update_lines(gpu);
 
@@ -268,13 +333,21 @@ impl Viewport3d {
 
     fn update_lines(&mut self, gpu: &RenderState) {
         let hover = self.hover.map(|h| h.pos);
-        let key = (self.overlays.clone(), hover);
+        let highlight_key =
+            self.highlight.as_ref().map(|(b, c)| (Arc::as_ptr(b) as *const BlockBox as usize, c.map(f32::to_bits)));
+        let key = (self.overlays.clone(), hover, highlight_key);
         if self.shown_lines.as_ref() == Some(&key) {
             return;
         }
         let mut lines = Lines::default();
         for o in &self.overlays {
             lines.aabb(o.bounds.min.as_vec3(), o.bounds.max.as_vec3(), o.color);
+        }
+        if let Some((boxes, color)) = &self.highlight {
+            let pad = Vec3::splat(0.03);
+            for b in boxes.iter() {
+                lines.aabb(b.min.as_vec3() - pad, b.max.as_vec3() + pad, *color);
+            }
         }
         if let Some(p) = hover {
             let pad = Vec3::splat(0.004);
