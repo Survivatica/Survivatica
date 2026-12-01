@@ -84,7 +84,7 @@ impl SettingsWindow {
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "Litestudio n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
+                    "Survivatica n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
                      depuis ton installation de Minecraft ou téléchargés depuis les serveurs officiels.",
                 )
                 .color(color::TEXT_DIM)
@@ -245,6 +245,9 @@ impl SettingsWindow {
                 ui.label("Occlusion ambiante");
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.ambient_occlusion, 0.0..=1.0).show_value(false)).changed();
+                ui.end_row();
+                ui.label("Brouillard de distance");
+                ui.checkbox(&mut settings.fog, "");
                 ui.end_row();
                 ui.label("Taille de l'interface");
                 let r = ui.add(

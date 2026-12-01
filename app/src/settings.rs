@@ -23,6 +23,8 @@ pub struct Settings {
     pub split_capacity: u32,
     pub split_max_span: Option<u32>,
     pub split_fluids_as_buckets: bool,
+    /// Split into floors instead of walkable sectors.
+    pub split_floors: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +41,7 @@ impl Default for Settings {
             split_capacity: litestudio_materials::SHULKER_CAPACITY_SLOTS,
             split_max_span: None,
             split_fluids_as_buckets: false,
+            split_floors: false,
         }
     }
 }

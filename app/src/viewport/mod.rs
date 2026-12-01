@@ -61,6 +61,11 @@ pub struct Viewport3d {
     filter: VisibilityFilter,
     streamer: MeshStreamer,
     pub hover: Option<Hover>,
+    /// Block under the cursor when the middle button was clicked this frame.
+    pub middle_clicked: Option<Hover>,
+    /// A tool waits for a block to be picked (left click); Escape cancels.
+    pub picking: bool,
+    picked: Option<Hover>,
     overlays: Vec<OverlayBox>,
     /// Highlighted blocks (outlined slightly larger than the blocks) and their colour.
     highlight: Option<(Arc<[BlockBox]>, [f32; 4])>,
@@ -80,6 +85,9 @@ impl Default for Viewport3d {
             filter: VisibilityFilter::default(),
             streamer: MeshStreamer::default(),
             hover: None,
+            middle_clicked: None,
+            picking: false,
+            picked: None,
             overlays: Vec::new(),
             highlight: None,
             shown_lines: None,
@@ -147,6 +155,14 @@ impl Viewport3d {
         }
     }
 
+    /// Frame `b` from the isometric viewpoint.
+    pub fn frame_iso(&mut self, b: BlockBox) {
+        self.frame_box(b);
+        self.controller.camera.yaw = 0.75;
+        self.controller.camera.pitch = -0.5;
+        self.controller.update(&CameraInput::default());
+    }
+
     pub fn preset(&mut self, preset: ViewPreset) {
         let Some(b) = self.content else { return };
         self.frame_box(b);
@@ -169,6 +185,11 @@ impl Viewport3d {
         let affected = self.filter.affected_chunks(&filter, &view.world);
         self.filter = filter;
         self.streamer.request(ctx, &view.world, &view.palette, self.filter.clone(), affected);
+    }
+
+    /// The block picked since the last call, if any.
+    pub fn take_picked(&mut self) -> Option<Hover> {
+        self.picked.take()
     }
 
     pub fn set_overlays(&mut self, overlays: Vec<OverlayBox>) {
@@ -200,6 +221,20 @@ impl Viewport3d {
 
         let moving = self.handle_input(ui, &response, rect, dt);
         self.update_hover(&response, rect, view);
+        self.middle_clicked = if response.clicked_by(PointerButton::Middle) { self.hover } else { None };
+        if self.picking {
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.picking = false;
+            } else if response.clicked_by(PointerButton::Primary)
+                && let Some(h) = self.hover
+            {
+                self.picked = Some(h);
+                self.picking = false;
+            }
+        }
         self.upload(gpu);
         self.update_lines(gpu);
 

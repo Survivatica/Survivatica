@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item target/release/litestudio.exe dist/Survivatica.exe
+          Copy-Item target/release/survivatica.exe dist/Survivatica.exe
           Copy-Item README.md dist/
       - uses: actions/upload-artifact@v4
         with:
@@ -44,3 +44,26 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/Survivatica.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p litestudio
+      - name: Package
+        run: |
+          mkdir -p dist/survivatica/target/release
+          cp target/release/survivatica dist/survivatica/target/release/
+          cp -r branding packaging README.md dist/survivatica/
+          tar -C dist -czf dist/Survivatica-linux-x86_64.tar.gz survivatica
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Survivatica-linux
+          path: dist/Survivatica-linux-x86_64.tar.gz
+      - name: Release (on version tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Survivatica-linux-x86_64.tar.gz

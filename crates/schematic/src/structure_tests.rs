@@ -135,3 +135,26 @@ fn source_regions_round_trip_blocks() {
     assert_eq!(back.block_count(), 3);
     assert_eq!(back.source_boxes, s.source_boxes);
 }
+
+#[test]
+fn cave_air_and_void_air_are_air() {
+    use crate::{BlockState, Litematic, Region};
+    let mut region = Region::new("r", IVec3::ZERO, glam::UVec3::new(3, 1, 1));
+    region.palette = vec![
+        BlockState::air(),
+        BlockState::simple("minecraft:void_air"),
+        BlockState::simple("minecraft:cave_air"),
+        BlockState::simple("minecraft:stone"),
+    ];
+    region.blocks = vec![1, 2, 3];
+    let lit = Litematic {
+        version: 6,
+        sub_version: None,
+        data_version: 0,
+        metadata: Default::default(),
+        regions: vec![region],
+    };
+    let s = Structure::from_litematic(&lit).unwrap();
+    assert_eq!(s.block_count(), 1);
+    assert_eq!(s.palette[s.states[0] as usize].name(), "stone");
+}

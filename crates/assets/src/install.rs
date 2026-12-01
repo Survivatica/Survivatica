@@ -90,7 +90,7 @@ pub fn cached_clients() -> Vec<Installation> {
         .filter(|p| p.extension().is_some_and(|e| e == "jar"))
         .filter_map(|jar| {
             let version = jar.file_stem()?.to_string_lossy().into_owned();
-            Some(Installation { jar, version, source: "Litestudio cache".into() })
+            Some(Installation { jar, version, source: "cache Survivatica".into() })
         })
         .collect()
 }

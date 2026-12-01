@@ -3,7 +3,6 @@
 
 pub const HOUSE: &str = "\u{E2C2}";
 pub const CUBE: &str = "\u{E1DA}";
-pub const CUBE_FOCUS: &str = "\u{ED0A}";
 pub const SCISSORS: &str = "\u{EAE0}";
 pub const FOLDER_OPEN: &str = "\u{E256}";
 pub const CLOCK_COUNTER_CLOCKWISE: &str = "\u{E1A0}";
@@ -14,7 +13,6 @@ pub const AIRPLANE_TILT: &str = "\u{E5D6}";
 pub const GLOBE_HEMISPHERE_WEST: &str = "\u{E28C}";
 pub const EYE: &str = "\u{E220}";
 pub const SLIDERS_HORIZONTAL: &str = "\u{E434}";
-pub const GAUGE: &str = "\u{E628}";
 pub const PACKAGE: &str = "\u{E390}";
 pub const STOP: &str = "\u{E46C}";
 pub const CHECK_CIRCLE: &str = "\u{E184}";
@@ -63,4 +61,8 @@ pub const CUBE_TRANSPARENT: &str = "\u{EC7C}";
 pub const CHECK: &str = "\u{E182}";
 pub const WARNING_CIRCLE: &str = "\u{E4E2}";
 pub const ARROW_ELBOW_DOWN_RIGHT: &str = "\u{E046}";
-pub const SQUARES_FOUR: &str = "\u{E464}";
+pub const EYEDROPPER: &str = "\u{E568}";
+pub const FLIP_HORIZONTAL: &str = "\u{ED6A}";
+pub const FOOTPRINTS: &str = "\u{EA88}";
+pub const BOUNDING_BOX: &str = "\u{E6CE}";
+pub const STACK_SIMPLE: &str = "\u{E468}";

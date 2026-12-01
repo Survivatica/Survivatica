@@ -24,6 +24,8 @@ fn workspace() -> PathBuf {
 fn save(harness: &mut Harness<'_, LitestudioApp>, name: &str) {
     let dir = workspace().join("target/ui-snapshots");
     std::fs::create_dir_all(&dir).unwrap();
+    harness.state_mut().clear_toasts_for_test();
+    harness.run_steps(1);
     let image = harness.render().expect("render");
     let path = dir.join(format!("{name}.png"));
     image.save(&path).unwrap();
@@ -141,6 +143,23 @@ fn ui_snapshots() {
     harness.state_mut().prune_tool_for_test().show_for_test(None);
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().prune_tool_for_test().height_tab_for_test(8);
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(false));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03k-prune-height");
+    harness.state_mut().prune_tool_for_test().types_tab_for_test(&["minecraft:andesite", "minecraft:dirt"]);
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(true));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03l-prune-types");
+    harness.state_mut().prune_tool_for_test().show_for_test(None);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
 
     harness.state_mut().navigate_for_test(Page::Split);
     harness.state_mut().split_tool_for_test().set_capacity(120);
@@ -149,11 +168,11 @@ fn ui_snapshots() {
     settle(&mut harness, |app| app.is_idle_for_test());
     save(&mut harness, "04-split");
 
-    harness.state_mut().split_tool_for_test().select_for_test(&[0, 1, 2], true);
+    harness.state_mut().split_tool_for_test().select_for_test(&[0, 1, 2]);
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
     save(&mut harness, "05-split-selection");
-    harness.state_mut().split_tool_for_test().select_for_test(&[], false);
+    harness.state_mut().split_tool_for_test().select_for_test(&[]);
 
     let capture = std::env::temp_dir().join("litestudio-capture-test.litematic");
     synthetic_capture(&sample, &capture);
