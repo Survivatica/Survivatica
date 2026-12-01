@@ -6,6 +6,7 @@ Application de bureau pour préparer en Survie les schematics **Litematica** (`.
 |---|---|
 | **Inspecteur** | Informations sur la schematic, bloc survolé, blocs utilisés (clic = n'afficher que ce bloc), réglages du rendu, performances |
 | **Remplacer et simplifier** | Page dédiée pour réduire le nombre de types de blocs à farmer. Remplacements manuels (un ou plusieurs blocs → un autre, ou suppression) et règles intelligentes : variantes décoratives (fissuré, moussu, écorcé…), familles (garder 1 à N bois, pierres, couleurs, verres ; le reste va au plus ressemblant), blocs rares (moins de N blocs → bloc de même forme et de couleur proche déjà présent). Liste détaillée de ce qui devient quoi et pourquoi, aperçu 3D, application annulable |
+| **Nettoyage intelligent** | Retire les blocs que personne ne verra jamais (terrain enregistré sous le build, cœur des murs pleins), quel que soit leur type, en gardant tout ce qui touche l'air visible : chemins, tunnels, pièces, lit des lacs. Épaisseur gardée réglable, aperçu « après » et « ce qui part », application annulable |
 | **Découpage survie** | Découpe en régions qui tiennent chacune dans 64, 27 ou 1 shulker(s), ou une capacité libre, dans l'ordre de construction. Sélection multiple, « afficher uniquement la sélection », matériaux cumulés avec icônes, vérification exacte, export complet, de la sélection ou un fichier par région |
 | **Avancement** | Charge une capture Litematica de ce qui est déjà construit en survie, la recale automatiquement (décalage, rotation 0/90/180/270°, miroir), puis montre le % construit, les blocs restants et les blocs faux (encadrés en rouge). « Garder seulement le reste », à découper ensuite, ou exporter le reste |
 
@@ -93,6 +94,17 @@ Litestudio n'embarque **aucune ressource de Mojang**. Au démarrage, il cherche 
 | `V` · `F` · `1`–`4` | orbite ↔ vol libre · recadrer · vue isométrique / dessus / face / côté |
 | `Page préc.` / `Page suiv.` | vue par couche |
 
+### Nettoyage intelligent
+
+Un bloc est retiré quand il est trop loin de tout **air visible**, quel que soit son type.
+
+1. **Sol autour** : le dessous et les côtés de la schematic comptent comme du terrain, la pierre coupée par la sélection n'est donc pas exposée. Quand la construction a été découpée de son terrain (île, vide tout autour jusqu'en bas), l'air autour d'elle sous le **niveau du sol** compte aussi comme du terrain : ses flancs et son dessous ne sont plus « visibles ». Ce remplissage part des colonnes vides et ne passe que par l'air couvert (sous un bloc opaque) : la surface n'est jamais enterrée, même sous les arbres. Niveau automatique (hauteur médiane où la construction rencontre le vide), choisi à la main, ou aucun pour une construction flottante.
+2. **Air visible** : chaque colonne est ouverte depuis le haut jusqu'à son premier bloc plein opaque, puis l'air se propage à travers tout ce qui n'est pas un bloc plein opaque (air, eau, verre, feuilles, portes, dalles, plantes…). Avec « Ignorer les grottes sombres » (activé par défaut), seul l'air **éclairé comme dans le jeu** compte : lumière du ciel (−1 par bloc en s'éloignant d'une ouverture, −1 de plus sous l'eau et les feuilles) ou d'une source posée (torche, lanterne, glowstone, lampe allumée…). Lave, magma, lichen lumineux et autres lumières naturelles ne comptent pas. Une grotte naturelle reliée à la surface part au-delà de son entrée ; un tunnel ou une pièce éclairés restent, même fermés.
+3. **Peau** : on garde les blocs à moins de N blocs de l'air visible (distance en cube, les diagonales comptent). Tout le reste part.
+4. **Sécurités** : garder les blocs à contenu (coffres, panneaux, spawners…, activé par défaut), compter les cavités fermées d'au moins N blocs d'air comme des pièces, hauteur au-dessus de laquelle rien n'est retiré. Sous un bloc qui tombe et qui est gardé (sable, gravier, poudre de béton…), la colonne qui le porte est gardée.
+
+L'analyse est recalculée en direct quand on change un réglage (≈ 30 ms pour 80 000 blocs, ≈ 0,6 s pour 500 000). La vue par couche montre le résultat en coupe.
+
 ## Architecture
 
 ```
@@ -100,7 +112,7 @@ app/                      binaire `litestudio` (eframe + egui)
   app.rs                  shell : rail de navigation, barre d'outils, barre d'état, jobs, annuler/refaire, export
   document.rs             document ouvert : Structure courante, vue 3D dérivée, historique, aperçu
   resources.rs            textures Minecraft (détection, chargement, téléchargement) + cache d'icônes
-  pages/                  Accueil + outils (Inspecteur, Remplacer, Découpage, Avancement) + Paramètres
+  pages/                  Accueil + outils (Inspecteur, Remplacer, Nettoyage, Découpage, Avancement) + Paramètres
                           (les outils lisent un PageContext et émettent des Actions ; les filtres de vue sont combinés)
   viewport/               vue 3D : caméra, sélection par rayon, streaming des meshes, repère d'axes
 crates/
@@ -110,6 +122,7 @@ crates/
   split/                  partitionnement survie, ordre de construction, export, vérification
   compare/                alignement capture/base (vote de Hough sur 8 orientations), comparaison, reste à construire
   substitute/             remplacement intelligent : familles, variantes, compatibilité des formes, blocs rares, préréglages
+  prune/                  nettoyage intelligent : sol virtuel, air visible et lumière, peau gardée, sécurités
   assets/                 ressources Minecraft : blockstates, modèles, textures, teintes, icônes, installations
   mesh/                   chunks 32³, modèles cuits, meshing (faces cachées, fusion, AO), filtres de visibilité
   render/                 renderer wgpu : quads lus dans le shader (vertex pulling), texture array, pools paginés
@@ -144,7 +157,7 @@ Mesures sur un Intel Raptor Lake-U (iGPU), en 1600×900 avec MSAA 4x :
 cargo test --workspace
 ```
 
-110 tests : formats, parité avec Litemapy, matériaux, découpage, comparaison, assets avec le vrai jar s'il est en cache, mesher, renderer.
+148 tests : formats, parité avec Litemapy, matériaux, découpage, comparaison, nettoyage, assets avec le vrai jar s'il est en cache, mesher, renderer.
 
 ```bash
 cargo clippy --workspace --all-targets
@@ -171,6 +184,10 @@ cargo run --release -p litestudio-split --example split -- in.litematic out.lite
 ```
 
 ```bash
+cargo run --release -p litestudio-prune --example prune -- in.litematic --skin 2 --ground auto --light 1 --out nettoye.litematic
+```
+
+```bash
 cargo run --release -p litestudio-assets --example icon_sheet -- client.jar icons.png
 ```
 
@@ -182,4 +199,5 @@ LITESTUDIO_ASSETS=~/.cache/litestudio/versions/1.21.11.jar cargo run --release -
 
 - **Blocs à rendu spécial** (coffres, panneaux, lits, bannières, têtes…) : géométrie approchée, car le vanilla les dessine avec des renderers d'entités et non des modèles.
 - **Textures** : pas de biomes (teintes des plaines) ni d'animations (première image).
+- **Nettoyage** : une pièce souterraine sans ouverture ni lumière est vue comme du remplissage (cocher « Garder les cavités fermées », ou y poser une lumière). Un mécanisme de redstone noyé dans un mur plein peut être retiré. Sous le niveau du sol choisi, ce qui touche le vide autour (quais, coques de bateaux, piliers) est considéré comme enterré : baisser le niveau ou choisir « Aucun » si ces parties doivent rester.
 - **Très grosses constructions** : la prochaine étape serait des niveaux de détail pour les chunks lointains et de l'occlusion culling (Hi-Z).

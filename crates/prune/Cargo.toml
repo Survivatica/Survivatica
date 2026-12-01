@@ -1,0 +1,18 @@
+[package]
+name = "litestudio-prune"
+description = "Smart removal of buried blocks nobody will ever see"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glam = "0.34.3"
+litestudio-materials = { version = "0.1.0", path = "../materials" }
+litestudio-schematic = { version = "0.1.0", path = "../schematic" }
+
+[dev-dependencies]
+litestudio-nbt = { version = "0.1.0", path = "../nbt" }
+
+[lints]
+workspace = true

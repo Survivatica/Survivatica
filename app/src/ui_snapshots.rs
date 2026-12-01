@@ -126,6 +126,22 @@ fn ui_snapshots() {
     save(&mut harness, "03g-locate");
     harness.state_mut().close_locator_for_test();
 
+    harness.state_mut().navigate_for_test(Page::Prune);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    save(&mut harness, "03h-prune");
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(true));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03i-prune-removed");
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(false));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03j-prune-result");
+    harness.state_mut().prune_tool_for_test().show_for_test(None);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+
     harness.state_mut().navigate_for_test(Page::Split);
     harness.state_mut().split_tool_for_test().set_capacity(120);
     harness.run_steps(2);
