@@ -229,6 +229,9 @@ impl<'a> Colors<'a> {
 }
 
 /// Kept material a source material moves to for `shape`.
+/// Shapes of a consistent family that do not look like its main block.
+const OWN_TEXTURE_SHAPES: &[&str] = &["log", "wood", "stripped_log", "stripped_wood"];
+
 fn family_target(fam: &Family, rule: &FamilyRule, source: usize, shape: &str, colors: &mut Colors) -> Option<usize> {
     let src = &fam.materials[source];
     let kept: Vec<usize> = (0..fam.materials.len()).filter(|&i| rule.keep.contains(fam.materials[i].key)).collect();
@@ -238,11 +241,16 @@ fn family_target(fam: &Family, rule: &FamilyRule, source: usize, shape: &str, co
     {
         return Some(k);
     }
+    // Shapes drawn with their own texture (bark, stripped wood) are matched
+    // on that texture: oak bark is closer to spruce bark although oak planks
+    // are closer to birch planks. The other shapes of a consistent family
+    // share the main texture and follow it together.
+    let own_texture = !fam.consistent || OWN_TEXTURE_SHAPES.contains(&shape);
     let reference = |m: &crate::family::Material| -> String {
-        if fam.consistent {
-            m.representative().to_owned()
-        } else {
+        if own_texture {
             m.block(shape).unwrap_or(m.representative()).to_owned()
+        } else {
+            m.representative().to_owned()
         }
     };
     let from = reference(src);

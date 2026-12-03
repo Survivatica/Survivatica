@@ -118,6 +118,8 @@ pub struct ReplacePage {
     tab: Tab,
     by_target: bool,
     search: String,
+    /// Filter of the final list.
+    farm_search: String,
     view: results::View,
     /// Families whose unused materials are listed too.
     show_all_materials: BTreeSet<litestudio_substitute::FamilyId>,
@@ -137,6 +139,7 @@ impl Default for ReplacePage {
             tab: Tab::Changes,
             by_target: false,
             search: String::new(),
+            farm_search: String::new(),
             view: results::View::All,
             show_all_materials: BTreeSet::new(),
             picker: None,

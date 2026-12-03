@@ -199,6 +199,11 @@ impl Document {
         self.undo.iter().map(|s| s.label.as_str())
     }
 
+    /// Undone steps that can be redone, next one first.
+    pub fn redo_history(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|s| s.label.as_str())
+    }
+
     /// Structure to restore for undo (the caller rebuilds the view, then calls `finish_undo`).
     pub fn undo_target(&self) -> Option<Arc<Structure>> {
         self.undo.back().map(|s| s.structure.clone())

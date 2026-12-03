@@ -589,6 +589,9 @@ impl LitestudioApp {
                         actions.push(Action::Undo);
                     }
                 });
+                if let Some(doc) = doc {
+                    history_menu(ui, doc);
+                }
                 ui.add_space(8.0);
                 // Background work, most important first.
                 let task = self
@@ -958,6 +961,43 @@ impl eframe::App for LitestudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, Settings::KEY, &self.settings);
     }
+}
+
+/// Button listing what was done to the document, oldest first, with the
+/// undone steps that Ctrl+Y would bring back.
+fn history_menu(ui: &mut egui::Ui, doc: &Document) {
+    let done: Vec<&str> = doc.history().collect();
+    let undone: Vec<&str> = doc.redo_history().collect();
+    let tip = format!("Historique : {} modification{}", done.len(), if done.len() > 1 { "s" } else { "" });
+    ui.menu_button(theme::icon(icons::CLOCK_COUNTER_CLOCKWISE, 17.0), |ui| {
+        ui.set_min_width(320.0);
+        ui.label(RichText::new("Historique").strong());
+        ui.add_space(4.0);
+        let row = |ui: &mut egui::Ui, glyph: &str, text: &str, tone: egui::Color32| {
+            ui.horizontal(|ui| {
+                ui.label(theme::icon(glyph, 13.0).color(tone));
+                ui.label(RichText::new(text).color(tone).size(13.0));
+            });
+        };
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            row(ui, icons::FOLDER_OPEN, &format!("Ouverture de {}", doc.file_name()), color::TEXT_DIM);
+            for label in &done {
+                row(ui, icons::CHECK, label, color::TEXT);
+            }
+            if !undone.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Annulé (Ctrl+Y pour rétablir)").size(11.5).color(color::TEXT_FAINT));
+                for label in &undone {
+                    row(ui, icons::ARROW_U_UP_LEFT, label, color::TEXT_FAINT);
+                }
+            }
+        });
+        if done.is_empty() && undone.is_empty() {
+            ui.label(RichText::new("Aucune modification pour l'instant.").color(color::TEXT_FAINT).size(12.5));
+        }
+    })
+    .response
+    .on_hover_text(tip);
 }
 
 /// Floating banner at the bottom of the 3D view while a preview replaces the document.

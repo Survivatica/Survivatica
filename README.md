@@ -232,7 +232,7 @@ Avec `LITESTUDIO_ASSETS=chemin/vers/client.jar`, les outils de rendu utilisent l
 <details>
 <summary><b>Branches et versions</b></summary>
 
-`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. La CI (format, clippy, tests, exécutables Windows et Linux) tourne sur `main`, `dev` et les pull requests.
+`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. La CI ne vérifie chaque commit qu'une fois : format, clippy et tests sur les pull requests vers `dev` ; exécutables Windows et Linux (et release) sur `main`, puisque `dev` est déjà testé. Un lancement manuel (*Actions → Build → Run workflow*) fait tout.
 
 **Publier une version** : change `version` dans `[workspace.package]` du `Cargo.toml` (par exemple `0.2.0`) sur `dev`, puis fusionne `dev` dans `main`. Sur `main`, la CI crée alors le tag `v0.2.0` et une Release GitHub avec `Survivatica.exe`, l'archive Linux et des notes générées à partir des pull requests. Tant que la version ne change pas, aucune nouvelle Release n'est publiée.
 

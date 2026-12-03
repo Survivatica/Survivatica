@@ -59,6 +59,8 @@ fn explain(r: &Row) -> String {
     }
     if r.target.is_some() {
         lines.push("Orientation, propriétés et données du bloc conservées.".into());
+    } else if r.note == Some(Note::Kept) {
+        lines.push("  gardé tel quel (choix manuel)".into());
     }
     lines.join("\n")
 }
@@ -151,8 +153,14 @@ impl ReplacePage {
         });
         let needle = self.search.to_lowercase();
         let visible = |r: &Row| needle.is_empty() || r.source.contains(&needle) || r.result().contains(&needle);
-        let rows: Vec<usize> =
-            (0..self.plan.rows.len()).filter(|&i| self.plan.rows[i].changed() && visible(&self.plan.rows[i])).collect();
+        // Settled: replaced, or kept on purpose ("ne pas remplacer").
+        let rows: Vec<usize> = (0..self.plan.rows.len())
+            .filter(|&i| {
+                let r = &self.plan.rows[i];
+                (r.changed() || r.note == Some(Note::Kept)) && visible(r)
+            })
+            .collect();
+        let min_count = if self.config.rare.enabled { self.config.rare.threshold } else { 0 };
         let issues: Vec<usize> = (0..self.plan.rows.len())
             .filter(|&i| {
                 is_issue(&self.plan.rows[i]) && (needle.is_empty() || self.plan.rows[i].source.contains(&needle))
@@ -241,39 +249,65 @@ impl ReplacePage {
                 let desc = "Une règle voulait les remplacer mais n'a pas trouvé de bon candidat. Pour chacun : \
                             utiliser le bloc proposé, le garder ou le supprimer. Les boutons du titre s'appliquent \
                             à toute la liste.";
-                issue_section(ui, cx, colors, plan, &issues, "À vérifier", desc, true, &mut events);
+                issue_section(ui, cx, colors, plan, &issues, "À vérifier", desc, true, min_count, &mut events);
             }
             if !special.is_empty() && matches!(view, View::All | View::Special) {
                 let desc = "Utilisés moins de fois que le seuil, mais fonctionnels ou de forme spéciale (coffres, \
                             redstone, rails, plantes, torches…) : jamais remplacés automatiquement. Pour chacun : \
                             utiliser le bloc proposé, le garder ou le supprimer.";
-                issue_section(ui, cx, colors, plan, &special, "Blocs spéciaux sous le seuil", desc, false, &mut events);
+                issue_section(
+                    ui,
+                    cx,
+                    colors,
+                    plan,
+                    &special,
+                    "Blocs spéciaux sous le seuil",
+                    desc,
+                    false,
+                    min_count,
+                    &mut events,
+                );
             }
         });
         self.events.extend(events);
     }
 
     fn final_list(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
-        let result = self.plan.result();
+        let all = self.plan.result();
         let stacks = StackSizes::embedded();
-        let slots: u64 =
-            result.iter().map(|(id, n, _)| n.div_ceil(u64::from(stacks.get_max_stack_size(id).max(1)))).sum();
-        ui.label(
-            RichText::new(format!(
-                "{} types · {} blocs · ≈ {} stacks, {} shulkers",
-                result.len(),
-                format_count(result.iter().map(|r| r.1).sum()),
-                format_count(slots),
-                format_count(slots.div_ceil(27))
-            ))
-            .color(color::TEXT_DIM),
-        );
+        let slots: u64 = all.iter().map(|(id, n, _)| n.div_ceil(u64::from(stacks.get_max_stack_size(id).max(1)))).sum();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.farm_search)
+                    .hint_text(format!("{}  Filtrer par nom…", icons::MAGNIFYING_GLASS))
+                    .desired_width(200.0),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "{} types · {} blocs · ≈ {} stacks, {} shulkers",
+                    all.len(),
+                    format_count(all.iter().map(|r| r.1).sum()),
+                    format_count(slots),
+                    format_count(slots.div_ceil(27))
+                ))
+                .color(color::TEXT_DIM),
+            );
+        });
         ui.add_space(6.0);
-        let colors = &self.colors;
+        // The search also finds a block through the types it replaces.
+        let needle = self.farm_search.to_lowercase();
         let rows = &self.plan.rows;
+        let result: Vec<&(String, u64, Vec<usize>)> = all
+            .iter()
+            .filter(|(id, _, members)| {
+                needle.is_empty() || id.contains(&needle) || members.iter().any(|&i| rows[i].source.contains(&needle))
+            })
+            .collect();
+        let colors = &self.colors;
         let mut events = Vec::new();
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 30.0, result.len(), |ui, range| {
-            for (id, n, members) in &result[range] {
+            for (id, n, members) in result[range].iter().copied() {
                 ui.horizontal(|ui| {
                     ui.set_height(30.0);
                     let w = (ui.available_width() - 260.0).max(160.0);
@@ -329,6 +363,7 @@ fn issue_section(
     title: &str,
     description: &str,
     nearest: bool,
+    min_count: u64,
     events: &mut Vec<Event>,
 ) {
     ui.add_space(14.0);
@@ -354,10 +389,10 @@ fn issue_section(
                     )
                     .clicked()
             {
-                let pool: Vec<String> = plan.result().into_iter().map(|(id, ..)| id).collect();
+                let pool = stand_ins(plan, min_count);
                 let rgb = |id: &str| colors.rgb(id);
                 for &i in rows {
-                    if let Some(t) = closest(&plan.rows[i], &pool, &rgb) {
+                    if let Some((t, _)) = recommended(&plan.rows[i], &pool, &rgb) {
                         events.push(Event::SetOverride(vec![plan.rows[i].source.clone()], Override::Replace(t)));
                     }
                 }
@@ -373,34 +408,34 @@ fn issue_section(
     });
     ui.label(RichText::new(description).color(color::TEXT_DIM).size(12.0));
     ui.add_space(4.0);
-    let pool: Vec<String> = plan.result().into_iter().map(|(id, ..)| id).collect();
+    let pool = stand_ins(plan, min_count);
     let rgb = |id: &str| colors.rgb(id);
     for &i in rows {
         let r = &plan.rows[i];
-        issue_row(ui, cx, colors, r, recommended(r, &pool, &rgb), events);
+        let proposed = recommended(r, &pool, &rgb)
+            .map(|(id, sim)| (pool.iter().find(|(p, _)| *p == id).map_or(0, |(_, n)| *n), id, sim));
+        issue_row(ui, cx, colors, r, proposed, events);
     }
+}
+
+/// Blocks a row may become: what stays in the final list, with its number of
+/// blocks, minus the types under the rare threshold (they are themselves
+/// to be replaced, so proposing them would only move the problem).
+fn stand_ins(plan: &litestudio_substitute::Plan, min_count: u64) -> Vec<(String, u64)> {
+    plan.result().into_iter().filter(|(_, n, _)| *n >= min_count).map(|(id, n, _)| (id, n)).collect()
 }
 
 /// Block proposed for an unresolved row, with its colour similarity: the
 /// rare rule's nearest candidate, else the most similar block of the same
 /// form in the final list.
-fn recommended(r: &Row, pool: &[String], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<(String, f32)> {
-    if let Some(Note::NoSimilar { nearest: Some((id, s)) }) = &r.note {
+fn recommended(r: &Row, pool: &[(String, u64)], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<(String, f32)> {
+    if let Some(Note::NoSimilar { nearest: Some((id, s)) }) = &r.note
+        && pool.iter().any(|(p, _)| p == id)
+    {
         return Some((id.clone(), *s));
     }
-    suggestions(&r.source, pool.iter().map(String::as_str).filter(|id| *id != r.source), rgb).into_iter().next()
-}
-
-/// Closest block of the same form for an unresolved row: the rare rule's
-/// nearest candidate, else the most similar block of the final list.
-fn closest(r: &Row, pool: &[String], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<String> {
-    match &r.note {
-        Some(Note::NoSimilar { nearest: Some((id, _)) }) => return Some(id.clone()),
-        // Containers, redstone, plants...: no automatic stand-in makes sense.
-        Some(Note::Protected) => return None,
-        _ => {}
-    }
-    suggestions(&r.source, pool.iter().map(String::as_str), rgb).into_iter().next().map(|(id, _)| id)
+    let ids = pool.iter().map(|(id, _)| id.as_str()).filter(|id| *id != r.source);
+    suggestions(&r.source, ids, rgb).into_iter().next()
 }
 
 fn empty_state(ui: &mut egui::Ui, rules_on: bool) {
@@ -488,6 +523,9 @@ fn change_row(
                     if let Some(rule) = r.rule {
                         let (label, c) = rule_style(rule);
                         theme::badge(ui, label, c);
+                    } else if r.note == Some(Note::Kept) {
+                        theme::badge(ui, "Gardé", color::INFO)
+                            .on_hover_text("Choix manuel : ce bloc n'est pas remplacé");
                     }
                 });
             });
@@ -502,7 +540,7 @@ fn issue_row(
     cx: &mut PageContext,
     colors: &ColorTable,
     r: &Row,
-    proposed: Option<(String, f32)>,
+    proposed: Option<(u64, String, f32)>,
     events: &mut Vec<Event>,
 ) {
     egui::Frame::new()
@@ -527,11 +565,12 @@ fn issue_row(
                     _ => String::new(),
                 };
                 // The proposed block right after the block: what it would become.
-                if let Some((id, s)) = &proposed
-                    && proposed_button(ui, cx, colors, id, *s)
+                if let Some((count, id, s)) = &proposed
+                    && proposed_button(ui, cx, colors, id, *count, *s)
                         .on_hover_text(format!(
-                            "Remplacer par {} (couleurs ressemblantes à {:.0} %)",
+                            "Remplacer par {} ({} blocs dans la liste finale, couleurs ressemblantes à {:.0} %)",
                             short(id),
+                            format_count(*count),
                             s * 100.0
                         ))
                         .clicked()
@@ -574,6 +613,7 @@ fn proposed_button(
     cx: &mut PageContext,
     colors: &ColorTable,
     id: &str,
+    count: u64,
     similarity: f32,
 ) -> egui::Response {
     let id_salt = ("proposed", id.to_owned(), ui.next_auto_id());
@@ -591,6 +631,7 @@ fn proposed_button(
                         ui.label(theme::icon(icons::ARROW_RIGHT, 12.0).color(color::ACCENT));
                         block_icon(ui, cx, colors, id, 18.0);
                         ui.label(RichText::new(short(id)).size(12.5).color(color::TEXT_STRONG));
+                        ui.label(RichText::new(format_count(count)).size(11.5).color(color::TEXT_DIM));
                         theme::badge(ui, format!("{:.0} %", similarity * 100.0), theme::similarity_color(similarity));
                     });
                 });
