@@ -60,7 +60,7 @@ impl Resources {
             installations: Vec::new(),
             versions: None,
             load: None,
-            detect: Some(Job::spawn("Recherche de Minecraft", ctx, |_| Ok(install::detect_installations()))),
+            detect: Some(Job::spawn("Looking for Minecraft", ctx, |_| Ok(install::detect_installations()))),
             versions_job: None,
             download: None,
             icons: IconCache::new(ctx),
@@ -74,7 +74,7 @@ impl Resources {
 
     pub fn load(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>) {
         self.status = Status::Loading;
-        self.load = Some(Job::spawn("Chargement des textures", ctx, move |_| {
+        self.load = Some(Job::spawn("Loading textures", ctx, move |_| {
             let packs = ResourcePacks::open(&sources).map_err(|e| e.to_string())?;
             Ok((sources, Arc::new(packs)))
         }));
@@ -90,7 +90,7 @@ impl Resources {
 
     pub fn refresh_versions(&mut self, ctx: &egui::Context) {
         if self.versions_job.is_none() {
-            self.versions_job = Some(Job::spawn("Versions Minecraft", ctx, |_| {
+            self.versions_job = Some(Job::spawn("Minecraft versions", ctx, |_| {
                 install::list_release_versions().map_err(|e| e.to_string())
             }));
         }
@@ -98,7 +98,7 @@ impl Resources {
 
     pub fn start_download(&mut self, ctx: &egui::Context, version: String) {
         if self.download.is_none() {
-            self.download = Some(Job::spawn(format!("Téléchargement de Minecraft {version}"), ctx, move |job| {
+            self.download = Some(Job::spawn(format!("Downloading Minecraft {version}"), ctx, move |job| {
                 install::download_client(&version, &|p| job.set_progress(p), job.cancel_flag())
                     .map_err(|e| e.to_string())
             }));
@@ -130,7 +130,7 @@ impl Resources {
             self.versions_job = None;
             match r {
                 Ok(v) => self.versions = Some(v),
-                Err(e) => events.push(Event::Failed(format!("Liste des versions indisponible : {e}"))),
+                Err(e) => events.push(Event::Failed(format!("Version list unavailable: {e}"))),
             }
         }
         if let Some(r) = self.download.as_mut().and_then(Job::poll) {
@@ -144,7 +144,7 @@ impl Resources {
                     let sources: Vec<PathBuf> = std::iter::once(jar).chain(packs).collect();
                     self.load(ctx, sources);
                 }
-                Err(e) => events.push(Event::Failed(format!("Téléchargement impossible : {e}"))),
+                Err(e) => events.push(Event::Failed(format!("Download failed: {e}"))),
             }
         }
         if let Some(r) = self.load.as_mut().and_then(Job::poll) {
@@ -160,7 +160,7 @@ impl Resources {
                 }
                 Err(e) => {
                     self.status = Status::Failed(e.clone());
-                    events.push(Event::Failed(format!("Textures non chargées : {e}")));
+                    events.push(Event::Failed(format!("Textures not loaded: {e}")));
                 }
             }
         }
@@ -171,9 +171,9 @@ impl Resources {
     /// Human description of the current source ("Minecraft 1.21.11 (Prism Launcher)").
     pub fn describe(&self) -> String {
         match &self.status {
-            Status::Flat => "Couleurs unies (aucune ressource Minecraft)".into(),
-            Status::Loading => "Chargement…".into(),
-            Status::Failed(e) => format!("Erreur : {e}"),
+            Status::Flat => "Flat colors (no Minecraft resources)".into(),
+            Status::Loading => "Loading…".into(),
+            Status::Failed(e) => format!("Error: {e}"),
             Status::Ready => {
                 let first = self.sources.first();
                 let known = first.and_then(|p| self.installations.iter().find(|i| &i.jar == p));

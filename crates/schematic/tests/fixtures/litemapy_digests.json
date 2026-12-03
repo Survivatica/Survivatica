@@ -1,17 +1,17 @@
 {
- "Ascenseur.litematic": {
+ "Elevator.litematic": {
   "blocks": 1297,
   "sha256": "0d1b136833d19180a477533e59b4ff9d698ace9f9ccc09618f20bedffa30acb9",
   "tile_entities": 0,
   "entities": 0
  },
- "Lac.litematic": {
+ "Lake.litematic": {
   "blocks": 1863,
   "sha256": "3261843d7f3edefef5f21f479c677258638373fffe676a0af50f52bd8203a3b3",
   "tile_entities": 0,
   "entities": 0
  },
- "Temple Piramyde Final.litematic": {
+ "Pyramid Temple.litematic": {
   "blocks": 78752,
   "sha256": "e2ed5147e6e56bcc2e8dbada26d6ba8372be4817885b8edeea50795eb491c6f9",
   "tile_entities": 146,

@@ -56,7 +56,7 @@ fn rule_card(
                     }
                     if on && impact > 0 {
                         theme::badge(ui, format!("{impact} type{}", if impact > 1 { "s" } else { "" }), color::ACCENT)
-                            .on_hover_text("Types de blocs remplacés par cette règle");
+                            .on_hover_text("Block types replaced by this rule");
                     }
                 });
             });
@@ -134,7 +134,7 @@ pub(super) fn block_chip(
 
 impl ReplacePage {
     pub(super) fn rules(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
-        theme::section_title(ui, icons::SLIDERS_HORIZONTAL, "Règles");
+        theme::section_title(ui, icons::SLIDERS_HORIZONTAL, "Rules");
         ui.add_space(4.0);
         self.manual_card(ui, cx);
         self.variants_card(ui);
@@ -153,7 +153,7 @@ impl ReplacePage {
             return;
         }
         ui.add_space(4.0);
-        theme::section_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Déjà appliqué");
+        theme::section_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Already applied");
         theme::card(ui, |ui| {
             for (i, label) in history.iter().enumerate().rev() {
                 ui.horizontal(|ui| {
@@ -161,7 +161,7 @@ impl ReplacePage {
                     ui.label(label);
                 });
             }
-            if ui.button(format!("{}  Annuler la dernière modification", icons::ARROW_U_UP_LEFT)).clicked() {
+            if ui.button(format!("{}  Undo the last edit", icons::ARROW_U_UP_LEFT)).clicked() {
                 cx.push(crate::pages::Action::Undo);
             }
         });
@@ -186,9 +186,9 @@ impl ReplacePage {
         rule_card(
             ui,
             icons::PENCIL_SIMPLE,
-            "Remplacements manuels",
-            "Tes choix : un ou plusieurs blocs remplacés par un autre, ou des blocs à ne jamais toucher. \
-             Ils passent avant toutes les autres règles.",
+            "Manual replacements",
+            "Your choices: one or more blocks replaced by another, or blocks never to touch. \
+             They come before every other rule.",
             None,
             impact,
             |ui| {
@@ -198,7 +198,7 @@ impl ReplacePage {
                         ui.horizontal_wrapped(|ui| {
                             for s in sources {
                                 if block_chip(ui, cx, colors, s, short(s), None, false, Some(icons::X))
-                                    .on_hover_text("Retirer ce remplacement")
+                                    .on_hover_text("Remove this replacement")
                                     .clicked()
                                 {
                                     events.push(Event::ClearOverride((*s).to_owned()));
@@ -206,18 +206,18 @@ impl ReplacePage {
                             }
                             ui.label(theme::icon(icons::ARROW_RIGHT, 14.0).color(color::INFO));
                             let name =
-                                if *target == litestudio_substitute::AIR { "rien (supprimé)" } else { short(target) };
+                                if *target == litestudio_substitute::AIR { "nothing (deleted)" } else { short(target) };
                             block_chip(ui, cx, colors, target, name, None, true, None);
                         });
                     });
                     ui.add_space(4.0);
                 }
                 if !kept.is_empty() {
-                    ui.label(RichText::new("Jamais remplacés").color(color::TEXT_DIM).size(12.0));
+                    ui.label(RichText::new("Never replaced").color(color::TEXT_DIM).size(12.0));
                     ui.horizontal_wrapped(|ui| {
                         for s in &kept {
                             if block_chip(ui, cx, colors, s, short(s), None, false, Some(icons::X))
-                                .on_hover_text("Ne plus le protéger")
+                                .on_hover_text("Stop protecting it")
                                 .clicked()
                             {
                                 events.push(Event::ClearOverride((*s).to_owned()));
@@ -229,14 +229,14 @@ impl ReplacePage {
                 if groups.is_empty() && kept.is_empty() {
                     ui.label(
                         RichText::new(
-                            "Astuce : dans la liste de droite, le crayon d'une ligne change sa cible et le sens \
-                             interdit la protège.",
+                            "Tip: in the list on the right, a row's pencil changes its target and the no-entry \
+                             sign protects it.",
                         )
                         .color(color::TEXT_FAINT)
                         .size(12.0),
                     );
                 }
-                if ui.button(format!("{}  Ajouter un remplacement…", icons::PLUS)).clicked() {
+                if ui.button(format!("{}  Add a replacement…", icons::PLUS)).clicked() {
                     events.push(Event::OpenPicker(Vec::new()));
                 }
             },
@@ -264,8 +264,8 @@ impl ReplacePage {
         rule_card(
             ui,
             icons::SPARKLE,
-            "Variantes décoratives",
-            "Les versions fissurées, moussues, écorcées… deviennent le bloc de base, avec la même forme.",
+            "Decorative variants",
+            "Cracked, mossy, stripped… versions become the base block, with the same shape.",
             Some(&mut enabled),
             impact,
             |ui| {
@@ -311,8 +311,7 @@ impl ReplacePage {
         let impact = self.plan.changed_by(Rule::Family(id));
         let mut show_all = self.show_all_materials.contains(&id);
         let colors = &self.colors;
-        let description =
-            if used.is_empty() { "Aucun bloc de cette famille dans la schematic." } else { fam.description };
+        let description = if used.is_empty() { "No block of this family in the schematic." } else { fam.description };
         let mut enabled = rule.enabled;
         rule_card(ui, family_icon(id), fam.name, description, Some(&mut enabled), impact, |ui| {
             if used.is_empty() {
@@ -321,20 +320,19 @@ impl ReplacePage {
             // Which materials to keep.
             let kept_count = used.iter().filter(|m| rule.keep.contains(m.key)).count();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Matériaux à garder").strong());
+                ui.label(RichText::new("Materials to keep").strong());
                 ui.label(
-                    RichText::new(format!("{kept_count} / {} utilisés", used.len())).color(color::TEXT_DIM).size(12.0),
+                    RichText::new(format!("{kept_count} / {} used", used.len())).color(color::TEXT_DIM).size(12.0),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Garder les plus utilisés :").size(12.0).color(color::TEXT_DIM));
+                ui.label(RichText::new("Keep the most used:").size(12.0).color(color::TEXT_DIM));
                 for n in 1..=4.min(used.len().saturating_sub(1)) {
-                    if ui.small_button(n.to_string()).on_hover_text(format!("Garder les {n} plus utilisés")).clicked()
-                    {
+                    if ui.small_button(n.to_string()).on_hover_text(format!("Keep the {n} most used")).clicked() {
                         rule.keep = used.iter().take(n).map(|m| m.key.to_owned()).collect();
                     }
                 }
-                if ui.small_button("Tous").on_hover_text("Garder tous les matériaux utilisés").clicked() {
+                if ui.small_button("All").on_hover_text("Keep every used material").clicked() {
                     rule.keep = used.iter().map(|m| m.key.to_owned()).collect();
                 }
             });
@@ -357,11 +355,7 @@ impl ReplacePage {
                         kept,
                         check,
                     );
-                    let r = r.on_hover_text(if kept {
-                        "Gardé : cliquer pour le remplacer"
-                    } else {
-                        "Cliquer pour le garder"
-                    });
+                    let r = r.on_hover_text(if kept { "Kept: click to replace it" } else { "Click to keep it" });
                     if r.clicked() {
                         if kept {
                             rule.keep.remove(m.key);
@@ -373,9 +367,9 @@ impl ReplacePage {
             });
             if !unused.is_empty() {
                 let text = if show_all {
-                    "Masquer les matériaux absents".to_owned()
+                    "Hide missing materials".to_owned()
                 } else {
-                    format!("+ {} autres matériaux (absents de la schematic)", unused.len())
+                    format!("+ {} more materials (not in the schematic)", unused.len())
                 };
                 if ui.add(egui::Button::new(RichText::new(text).size(12.0).color(color::INFO)).frame(false)).clicked() {
                     show_all = !show_all;
@@ -383,7 +377,7 @@ impl ReplacePage {
             }
             if rule.keep.is_empty() {
                 ui.label(
-                    RichText::new(format!("{}  Choisis au moins un matériau à garder.", icons::WARNING))
+                    RichText::new(format!("{}  Choose at least one material to keep.", icons::WARNING))
                         .color(color::WARNING),
                 );
                 return;
@@ -393,14 +387,12 @@ impl ReplacePage {
             let moved: Vec<&MaterialUsage> = used.iter().filter(|m| !rule.keep.contains(m.key)).collect();
             if moved.is_empty() {
                 ui.label(
-                    RichText::new("Tous les matériaux utilisés sont gardés : rien ne change.")
-                        .color(color::TEXT_FAINT)
-                        .size(12.0),
+                    RichText::new("Every used material is kept: nothing changes.").color(color::TEXT_FAINT).size(12.0),
                 );
                 return;
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("Devient").strong());
+            ui.label(RichText::new("Becomes").strong());
             let kept: Vec<_> = fam.materials.iter().filter(|m| rule.keep.contains(m.key)).collect();
             for m in moved {
                 let material = fam.material(m.key).expect("family material");
@@ -423,7 +415,7 @@ impl ReplacePage {
                     egui::ComboBox::from_id_salt(("family-target", id, m.key)).selected_text(current).show_ui(
                         ui,
                         |ui| {
-                            ui.selectable_value(&mut choice, None, "Automatique (le plus ressemblant)");
+                            ui.selectable_value(&mut choice, None, "Automatic (most similar)");
                             for k in &kept {
                                 ui.selectable_value(&mut choice, Some(k.key.to_owned()), &k.label);
                             }
@@ -441,7 +433,7 @@ impl ReplacePage {
                         ui.add_space(26.0);
                         ui.label(
                             RichText::new(format!(
-                                "{}  {} blocs restent tels quels : aucun matériau gardé n'a leur forme",
+                                "{}  {} blocks stay as is: no kept material has their shape",
                                 icons::WARNING,
                                 format_count(m.unmatched)
                             ))
@@ -480,16 +472,16 @@ impl ReplacePage {
         rule_card(
             ui,
             icons::BROOM,
-            "Blocs rares",
-            "Les types utilisés moins de N fois deviennent le bloc le plus ressemblant de la liste : même forme \
-             (un escalier reste un escalier), même matière si possible, couleur proche.",
+            "Rare blocks",
+            "Types used fewer than N times become the most similar block in the list: same shape \
+             (stairs stay stairs), same material if possible, close color.",
             Some(&mut enabled),
             impact,
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Moins de");
+                    ui.label("Fewer than");
                     ui.add(egui::DragValue::new(&mut r.threshold).range(1..=1_000_000).speed(4.0));
-                    ui.label("blocs");
+                    ui.label("blocks");
                     ui.add_space(8.0);
                     for n in [16u64, 64, 200, 500, 1000] {
                         if ui.selectable_label(r.threshold == n, n.to_string()).clicked() {
@@ -498,36 +490,35 @@ impl ReplacePage {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Ressemblance minimale");
+                    ui.label("Minimum similarity");
                     ui.add(
                         egui::Slider::new(&mut r.min_similarity, 0.4..=1.0)
-                            .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+                            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
                             .step_by(0.01),
                     )
-                    .on_hover_text("En dessous, le bloc rare reste tel quel (tu peux choisir sa cible à la main).");
+                    .on_hover_text("Below this, the rare block stays as is (you can choose its target by hand).");
                 });
-                ui.checkbox(&mut r.merge_rare, "Fusionner aussi les blocs rares entre eux").on_hover_text(
-                    "Si aucun bloc courant ne convient, le bloc rare le plus utilisé absorbe les autres.",
-                );
+                ui.checkbox(&mut r.merge_rare, "Also merge rare blocks together")
+                    .on_hover_text("If no common block fits, the most used rare block absorbs the others.");
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     let stat = |ui: &mut egui::Ui, n: usize, text: &str, c: egui::Color32| {
                         ui.label(RichText::new(format!("{n} {text}")).size(12.0).color(c));
                     };
-                    stat(ui, below, "sous le seuil ·", color::TEXT_DIM);
-                    stat(ui, replaced, "remplacés ·", color::ACCENT);
+                    stat(ui, below, "under the threshold ·", color::TEXT_DIM);
+                    stat(ui, replaced, "replaced ·", color::ACCENT);
                     stat(
                         ui,
                         no_match,
-                        "sans bloc assez proche ·",
+                        "without a close enough block ·",
                         if no_match > 0 { color::WARNING } else { color::TEXT_DIM },
                     );
-                    stat(ui, protected, "protégés", color::TEXT_DIM);
+                    stat(ui, protected, "protected", color::TEXT_DIM);
                 })
                 .response
                 .on_hover_text(
-                    "Protégés : blocs fonctionnels (coffres, redstone, fours…), plantes, torches et autres formes \
-                     spéciales. Ils ne sont jamais remplacés automatiquement.",
+                    "Protected: functional blocks (chests, redstone, furnaces…), plants, torches and other special \
+                     shapes. They are never replaced automatically.",
                 );
             },
         );

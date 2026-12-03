@@ -12,4 +12,4 @@ done
 install -Dm644 "$here/branding/survivatica.svg" "$data/icons/hicolor/scalable/apps/survivatica.svg"
 install -Dm644 "$here/packaging/linux/survivatica.desktop" "$data/applications/survivatica.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
-echo "Survivatica installé : ~/.local/bin/survivatica et le menu des applications."
+echo "Survivatica installed: ~/.local/bin/survivatica and the applications menu."

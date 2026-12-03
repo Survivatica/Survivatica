@@ -66,7 +66,7 @@ impl<T: Send + 'static> Job<T> {
         match self.rx.try_recv() {
             Ok(r) => Some(r),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("la tâche s'est arrêtée de façon inattendue".into())),
+            Err(TryRecvError::Disconnected) => Some(Err("the task stopped unexpectedly".into())),
         }
     }
 
@@ -91,7 +91,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())
         .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "erreur inconnue".to_owned());
+        .unwrap_or_else(|| "unknown error".to_owned());
     log::error!("background job panicked: {what}");
-    format!("erreur interne : {what}")
+    format!("internal error: {what}")
 }

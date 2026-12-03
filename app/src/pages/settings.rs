@@ -18,6 +18,7 @@ pub struct SettingsWindow {
     version: String,
     pick_client: Option<Job<Option<PathBuf>>>,
     pick_pack: Option<Job<Option<PathBuf>>>,
+    check_updates_now: bool,
 }
 
 impl SettingsWindow {
@@ -29,6 +30,11 @@ impl SettingsWindow {
     /// Resource sources changed: reload textures.
     pub fn take_resources_changed(&mut self) -> bool {
         std::mem::take(&mut self.resources_changed)
+    }
+
+    /// "Check now" was clicked.
+    pub fn take_check_updates(&mut self) -> bool {
+        std::mem::take(&mut self.check_updates_now)
     }
 
     fn set_client(&mut self, settings: &mut Settings, jar: PathBuf) {
@@ -63,7 +69,7 @@ impl SettingsWindow {
             return;
         }
         let mut open = self.open;
-        egui::Window::new(format!("{}  Paramètres", icons::GEAR))
+        egui::Window::new(format!("{}  Settings", icons::GEAR))
             .open(&mut open)
             .default_width(560.0)
             .resizable(true)
@@ -73,18 +79,20 @@ impl SettingsWindow {
                     self.textures(ui, ctx, settings, resources);
                     ui.add_space(12.0);
                     self.rendering(ui, settings);
+                    ui.add_space(12.0);
+                    self.about(ui, settings);
                 });
             });
         self.open = open;
     }
 
     fn textures(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &mut Settings, resources: &mut Resources) {
-        theme::section_title(ui, icons::IMAGES, "Textures Minecraft");
+        theme::section_title(ui, icons::IMAGES, "Minecraft textures");
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "Survivatica n'embarque aucune ressource de Mojang : les textures, modèles et icônes sont lus \
-                     depuis ton installation de Minecraft ou téléchargés depuis les serveurs officiels.",
+                    "Survivatica ships no Mojang assets: textures, models and icons are read from your \
+                     Minecraft installation or downloaded from the official servers.",
                 )
                 .color(color::TEXT_DIM)
                 .size(12.5),
@@ -93,8 +101,8 @@ impl SettingsWindow {
             let status = match &resources.status {
                 Status::Ready if !settings.flat_colours => (icons::CHECK_CIRCLE, color::ACCENT, resources.describe()),
                 Status::Failed(e) => (icons::WARNING, color::ERROR, e.clone()),
-                Status::Loading => (icons::ARROWS_CLOCKWISE, color::INFO, "Chargement…".to_owned()),
-                _ => (icons::PALETTE, color::TEXT_DIM, "Couleurs unies".to_owned()),
+                Status::Loading => (icons::ARROWS_CLOCKWISE, color::INFO, "Loading…".to_owned()),
+                _ => (icons::PALETTE, color::TEXT_DIM, "Flat colors".to_owned()),
             };
             ui.horizontal(|ui| {
                 ui.label(theme::icon(status.0, 16.0).color(status.1));
@@ -102,8 +110,8 @@ impl SettingsWindow {
             });
             let mut flat = settings.flat_colours;
             ui.horizontal(|ui| {
-                ui.radio_value(&mut flat, false, "Textures Minecraft");
-                ui.radio_value(&mut flat, true, "Couleurs unies (plus léger)");
+                ui.radio_value(&mut flat, false, "Minecraft textures");
+                ui.radio_value(&mut flat, true, "Flat colors (lighter)");
             });
             if flat != settings.flat_colours {
                 settings.flat_colours = flat;
@@ -111,12 +119,9 @@ impl SettingsWindow {
             }
 
             ui.add_space(8.0);
-            ui.label(RichText::new("Installations trouvées").strong());
+            ui.label(RichText::new("Installations found").strong());
             if resources.installations.is_empty() {
-                ui.label(
-                    RichText::new("Aucune installation de Minecraft trouvée sur cet ordinateur.")
-                        .color(color::TEXT_DIM),
-                );
+                ui.label(RichText::new("No Minecraft installation found on this computer.").color(color::TEXT_DIM));
             }
             let current = settings.resource_sources.first().cloned();
             let installs = resources.installations.clone();
@@ -133,14 +138,14 @@ impl SettingsWindow {
                     ui.label(RichText::new(format!("Minecraft {}", i.version)).strong());
                     ui.label(RichText::new(&i.source).color(color::TEXT_DIM).size(12.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !active && ui.button("Utiliser").clicked() {
+                        if !active && ui.button("Use").clicked() {
                             self.set_client(settings, i.jar.clone());
                         }
                     });
                 });
             }
             ui.horizontal(|ui| {
-                if ui.button(format!("{}  Choisir un client .jar…", icons::FOLDER_OPEN)).clicked()
+                if ui.button(format!("{}  Choose a client .jar…", icons::FOLDER_OPEN)).clicked()
                     && self.pick_client.is_none()
                 {
                     self.pick_client = Some(dialogs::open_resource(ctx));
@@ -148,10 +153,10 @@ impl SettingsWindow {
             });
 
             ui.add_space(8.0);
-            ui.label(RichText::new("Télécharger depuis Mojang").strong());
+            ui.label(RichText::new("Download from Mojang").strong());
             ui.label(
                 RichText::new(format!(
-                    "Le client officiel est téléchargé depuis les serveurs de Mojang (environ 30 Mo) et gardé dans {}.",
+                    "The official client is downloaded from Mojang's servers (about 30 MB) and kept in {}.",
                     litestudio_assets::install::cache_dir().display()
                 ))
                 .color(color::TEXT_DIM)
@@ -159,7 +164,7 @@ impl SettingsWindow {
             );
             ui.horizontal(|ui| match &resources.versions {
                 None => {
-                    if ui.button(format!("{}  Voir les versions disponibles", icons::DOWNLOAD_SIMPLE)).clicked() {
+                    if ui.button(format!("{}  Show available versions", icons::DOWNLOAD_SIMPLE)).clicked() {
                         resources.refresh_versions(ctx);
                     }
                 }
@@ -179,10 +184,7 @@ impl SettingsWindow {
                     );
                     let downloading = resources.download.is_some();
                     if ui
-                        .add_enabled(
-                            !downloading,
-                            egui::Button::new(format!("{}  Télécharger", icons::DOWNLOAD_SIMPLE)),
-                        )
+                        .add_enabled(!downloading, egui::Button::new(format!("{}  Download", icons::DOWNLOAD_SIMPLE)))
                         .clicked()
                     {
                         resources.start_download(ctx, self.version.clone());
@@ -192,7 +194,7 @@ impl SettingsWindow {
             if let Some(job) = &resources.download {
                 ui.horizontal(|ui| {
                     ui.add(egui::ProgressBar::new(job.progress()).show_percentage().desired_width(260.0));
-                    if ui.button("Annuler").clicked() {
+                    if ui.button("Cancel").clicked() {
                         job.cancel();
                     }
                 });
@@ -201,7 +203,7 @@ impl SettingsWindow {
             ui.add_space(8.0);
             ui.label(RichText::new("Resource packs").strong());
             ui.label(
-                RichText::new("Appliqués par-dessus le client, le dernier de la liste gagne.")
+                RichText::new("Applied on top of the client; the last one in the list wins.")
                     .color(color::TEXT_DIM)
                     .size(12.0),
             );
@@ -211,7 +213,7 @@ impl SettingsWindow {
                     ui.label(theme::icon(icons::PACKAGE, 15.0));
                     ui.label(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(icons::X).on_hover_text("Retirer").clicked() {
+                        if ui.small_button(icons::X).on_hover_text("Remove").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -221,7 +223,7 @@ impl SettingsWindow {
                 settings.resource_sources.remove(i);
                 self.resources_changed = true;
             }
-            if ui.button(format!("{}  Ajouter un resource pack (.zip)…", icons::FOLDER_OPEN)).clicked()
+            if ui.button(format!("{}  Add a resource pack (.zip)…", icons::FOLDER_OPEN)).clicked()
                 && self.pick_pack.is_none()
             {
                 self.pick_pack = Some(dialogs::open_resource(ctx));
@@ -229,29 +231,41 @@ impl SettingsWindow {
         });
     }
 
+    fn about(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        theme::section_title(ui, icons::INFO, "About");
+        theme::card(ui, |ui| {
+            ui.label(RichText::new(format!("{} {}", crate::branding::NAME, crate::update::CURRENT)).strong());
+            ui.checkbox(&mut settings.check_updates, "Check for a new version at start-up")
+                .on_hover_text("Queries the project's releases page on GitHub (nothing else is sent).");
+            if ui.button(format!("{}  Check now", icons::ARROWS_CLOCKWISE)).clicked() {
+                self.check_updates_now = true;
+            }
+        });
+    }
+
     fn rendering(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
-        theme::section_title(ui, icons::SLIDERS_HORIZONTAL, "Vue et contrôles");
+        theme::section_title(ui, icons::SLIDERS_HORIZONTAL, "View and controls");
         theme::card(ui, |ui| {
             egui::Grid::new("view-settings").num_columns(2).spacing(egui::vec2(16.0, 8.0)).show(ui, |ui| {
-                ui.label("Champ de vision");
+                ui.label("Field of view");
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.fov_degrees, 40.0..=100.0).suffix("°")).changed();
                 ui.end_row();
-                ui.label("Sensibilité de la souris");
+                ui.label("Mouse sensitivity");
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.mouse_sensitivity, 0.2..=3.0).max_decimals(1)).changed();
                 ui.end_row();
-                ui.label("Occlusion ambiante");
+                ui.label("Ambient occlusion");
                 self.changed |=
                     ui.add(egui::Slider::new(&mut settings.ambient_occlusion, 0.0..=1.0).show_value(false)).changed();
                 ui.end_row();
-                ui.label("Brouillard de distance");
+                ui.label("Distance fog");
                 ui.checkbox(&mut settings.fog, "");
                 ui.end_row();
-                ui.label("Taille de l'interface");
+                ui.label("Interface size");
                 let r = ui.add(
                     egui::Slider::new(&mut settings.ui_scale, 0.75..=1.75)
-                        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0)),
+                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
                 );
                 // Apply when the drag ends, so the slider does not move under the cursor.
                 self.changed |= r.drag_stopped() || (r.changed() && !r.dragged());

@@ -1,12 +1,12 @@
-//! Nettoyer: take blocks out of the schematic, three ways.
-//! * **Intelligent**: the blocks nobody will ever see (terrain saved under
+//! Clean up: take blocks out of the schematic, three ways.
+//! * **Smart**: the blocks nobody will ever see (terrain saved under
 //!   the build, dark caves, the core of solid walls), see `litestudio_prune`.
-//! * **Par hauteur**: everything below and/or above a height, typed or
+//! * **By height**: everything below and/or above a height, typed or
 //!   picked on a block in the 3D view.
-//! * **Par type**: every block of the chosen types (all the water...).
+//! * **By type**: every block of the chosen types (all the water...).
 //!
 //! Every tab is recomputed live in the background and shares the same 3D
-//! preview (schematic / after / what goes) and the same "Retirer" button,
+//! preview (schematic / after / what goes) and the same "Remove" button,
 //! pinned at the bottom of the panel: one undoable edit.
 
 use std::collections::HashMap;
@@ -23,8 +23,8 @@ use crate::notifications::Level;
 use crate::resources::IconKey;
 use crate::theme::{self, color, format_count};
 
-const RESULT_LABEL: &str = "après nettoyage";
-const REMOVED_LABEL: &str = "blocs retirés par le nettoyage";
+const RESULT_LABEL: &str = "after clean-up";
+const REMOVED_LABEL: &str = "blocks removed by the clean-up";
 /// Block types listed under the result.
 const TOP_TYPES: usize = 6;
 
@@ -142,10 +142,10 @@ fn compute(
 /// Does a block name belong to a group.
 type Belongs = fn(&str) -> bool;
 
-/// Quick groups of the "Par type" tab: (label, does this block name belong).
+/// Quick groups of the "By type" tab: (label, does this block name belong).
 const GROUPS: &[(&str, Belongs)] = &[
-    ("Liquides", |n| matches!(n, "water" | "lava" | "bubble_column")),
-    ("Végétation", |n| {
+    ("Liquids", |n| matches!(n, "water" | "lava" | "bubble_column")),
+    ("Vegetation", |n| {
         n.ends_with("_leaves")
             || n.ends_with("_sapling")
             || n.ends_with("_tulip")
@@ -207,7 +207,7 @@ const GROUPS: &[(&str, Belongs)] = &[
 
 pub struct PruneTool {
     tab: Tab,
-    // Intelligent
+    // Smart
     skin: u8,
     keep_block_entities: bool,
     pockets: bool,
@@ -218,13 +218,13 @@ pub struct PruneTool {
     min_light: u8,
     ground: GroundMode,
     ground_y: i32,
-    // Par hauteur
+    // By height
     below_on: bool,
     below: i32,
     above_on: bool,
     above: i32,
     picking: Option<Bound>,
-    // Par type
+    // By type
     types: Vec<String>,
     type_filter: String,
 
@@ -370,9 +370,8 @@ impl PruneTool {
         if !up_to_date && self.job.is_none() {
             let structure = doc.structure().clone();
             let request = key.request.clone();
-            let job = Job::spawn("Analyse du nettoyage", &cx.ctx, move |job| {
-                compute(&structure, &request, job.cancel_flag())
-            });
+            let job =
+                Job::spawn("Clean-up analysis", &cx.ctx, move |job| compute(&structure, &request, job.cancel_flag()));
             self.job = Some((key, job));
         }
     }
@@ -417,36 +416,36 @@ impl PruneTool {
                 theme::segmented(
                     ui,
                     &mut self.show,
-                    &[(Show::Schematic, "Schematic"), (Show::Result, "Après"), (Show::Removed, "Ce qui part")],
+                    &[(Show::Schematic, "Schematic"), (Show::Result, "After"), (Show::Removed, "Removed")],
                 );
             });
             ui.add_space(6.0);
             let n = current.as_ref().map_or(0, |(_, o)| o.removed_count);
             let enabled = n > 0 && !cx.busy && !self.heights_conflict();
             let r = ui.add_enabled_ui(enabled, |ui| {
-                theme::primary_button(ui, format!("{}  Retirer {} blocs", icons::TRASH, format_count(n as u64)))
-                    .on_hover_text("Modifie la schematic (annulable avec Ctrl+Z). Pense à l'exporter ensuite.")
+                theme::primary_button(ui, format!("{}  Remove {} blocks", icons::TRASH, format_count(n as u64)))
+                    .on_hover_text("Changes the schematic (undo with Ctrl+Z). Remember to export it afterwards.")
             });
             if r.inner.clicked()
                 && let Some((key, o)) = &current
             {
                 let n = format_count(o.removed_count as u64);
                 let label = match &key.request {
-                    Request::Smart(_) => format!("Nettoyage : {n} blocs enfouis retirés"),
+                    Request::Smart(_) => format!("Clean up: {n} buried blocks removed"),
                     Request::Height(below, above) => {
                         let mut parts = Vec::new();
                         if let Some(y) = below {
-                            parts.push(format!("sous Y {y}"));
+                            parts.push(format!("below Y {y}"));
                         }
                         if let Some(y) = above {
-                            parts.push(format!("au-dessus de Y {y}"));
+                            parts.push(format!("above Y {y}"));
                         }
-                        format!("Coupé {} ({n} blocs)", parts.join(" et "))
+                        format!("Cut {} ({n} blocks)", parts.join(" and "))
                     }
                     Request::Types(ids) => {
                         let names: Vec<&str> = ids.iter().map(|id| short(id)).collect();
                         let what = if names.len() <= 3 { names.join(", ") } else { format!("{} types", names.len()) };
-                        format!("Supprimé : {what} ({n} blocs)")
+                        format!("Deleted: {what} ({n} blocks)")
                     }
                 };
                 cx.push(Action::Edit { label, structure: o.kept.clone() });
@@ -459,7 +458,7 @@ impl PruneTool {
             theme::segmented(
                 ui,
                 &mut self.tab,
-                &[(Tab::Smart, "Intelligent"), (Tab::Height, "Par hauteur"), (Tab::Types, "Par type")],
+                &[(Tab::Smart, "Smart"), (Tab::Height, "By height"), (Tab::Types, "By type")],
             );
             ui.add_space(6.0);
             match self.tab {
@@ -468,7 +467,7 @@ impl PruneTool {
                 Tab::Types => self.types_ui(ui, cx),
             }
             ui.add_space(10.0);
-            theme::section_title(ui, icons::CHART_LINE_UP, "Résultat");
+            theme::section_title(ui, icons::CHART_LINE_UP, "Result");
             result_card(ui, cx, current.as_ref().map(|(_, o)| o.as_ref()), self.job.is_some());
         });
         self.sync_preview(cx);
@@ -478,9 +477,9 @@ impl PruneTool {
         let Some(doc) = cx.doc else { return };
         ui.label(
             RichText::new(
-                "Retire les blocs que personne ne verra jamais : terrain sous la construction, grottes restées \
-                 dans le noir, cœur des murs pleins. Tout ce qui touche l'air visible (ciel, chemins, tunnels, \
-                 pièces, eau) est gardé sur l'épaisseur choisie, quel que soit le type de bloc.",
+                "Removes the blocks nobody will ever see: terrain under the build, caves left in the dark, the \
+                 core of solid walls. Everything touching visible air (sky, paths, tunnels, rooms, water) is \
+                 kept to the chosen thickness, whatever the block type.",
             )
             .color(color::TEXT_DIM)
             .size(12.5),
@@ -488,34 +487,33 @@ impl PruneTool {
         ui.add_space(6.0);
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Épaisseur gardée");
-                ui.add(egui::Slider::new(&mut self.skin, 1..=6).suffix(" bloc(s)"));
+                ui.label("Kept thickness");
+                ui.add(egui::Slider::new(&mut self.skin, 1..=6).suffix(" block(s)"));
             })
             .response
             .on_hover_text(
-                "Nombre de couches gardées contre l'air visible. 1 : seulement la surface ; \
-                 2 ou plus : une marge pour ne pas voir de trou en creusant à côté.",
+                "Number of layers kept against visible air. 1: only the surface; \
+                 2 or more: a margin so no hole shows when you dig next to it.",
             );
             ui.add_space(4.0);
-            ui.checkbox(&mut self.dark, "Ignorer les grottes sombres").on_hover_text(
-                "L'air ne compte que s'il est éclairé comme dans le jeu : par le ciel (la lumière baisse d'un \
-                 niveau par bloc en s'éloignant d'une ouverture) ou par une source posée (torche, lanterne, \
-                 glowstone…). Les grottes naturelles, noires passé leur entrée, partent ; un tunnel ou une pièce \
-                 éclairés restent, même fermés. Lave, magma et lichen lumineux ne comptent pas.",
+            ui.checkbox(&mut self.dark, "Ignore dark caves").on_hover_text(
+                "Air only counts if it is lit as in the game: by the sky (light drops one level per block \
+                 away from an opening) or by a placed source (torch, lantern, glowstone…). Natural caves, dark \
+                 past their entrance, go; a lit tunnel or room stays, even if sealed. Lava, magma and glow \
+                 lichen don't count.",
             );
             if self.dark {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
-                    ui.add(egui::Slider::new(&mut self.min_light, 1..=12).text("lumière minimale")).on_hover_text(
-                        "1 : le moindre éclairage suffit. Plus haut : seules les zones bien éclairées comptent.",
-                    );
+                    ui.add(egui::Slider::new(&mut self.min_light, 1..=12).text("minimum light"))
+                        .on_hover_text("1: the faintest light is enough. Higher: only well-lit areas count.");
                 });
             }
             ui.add_space(4.0);
-            ui.label("Sol autour de la construction").on_hover_text(
-                "Quand la construction a été découpée de son terrain (île, vide tout autour jusqu'en bas), \
-                 l'air autour d'elle sous ce niveau compte comme du terrain : ses flancs et son dessous ne sont \
-                 plus « visibles ». Auto : la hauteur où la construction rencontre le vide.",
+            ui.label("Ground around the build").on_hover_text(
+                "When the build was cut out of its terrain (an island, empty all around down to the bottom), \
+                 the air around it below this level counts as terrain: its sides and underside are no longer \
+                 \"visible\". Auto: the height where the build meets the void.",
             );
             let auto = self.auto_ground();
             ui.horizontal(|ui| {
@@ -524,7 +522,7 @@ impl PruneTool {
                 if ui.selectable_label(self.ground == GroundMode::Auto, auto_label).clicked() {
                     self.ground = GroundMode::Auto;
                 }
-                if ui.selectable_label(self.ground == GroundMode::Manual, "Choisir").clicked() {
+                if ui.selectable_label(self.ground == GroundMode::Manual, "Choose").clicked() {
                     if self.ground != GroundMode::Manual
                         && let Some(y) = auto
                     {
@@ -533,8 +531,8 @@ impl PruneTool {
                     self.ground = GroundMode::Manual;
                 }
                 if ui
-                    .selectable_label(self.ground == GroundMode::Off, "Aucun")
-                    .on_hover_text("Construction flottante : ses flancs et son dessous se voient.")
+                    .selectable_label(self.ground == GroundMode::Off, "None")
+                    .on_hover_text("Floating build: its sides and underside are visible.")
                     .clicked()
                 {
                     self.ground = GroundMode::Off;
@@ -547,30 +545,30 @@ impl PruneTool {
                     ui.add_space(24.0);
                     ui.add(
                         egui::Slider::new(&mut self.ground_y, b.min.y..=b.max.y - 1)
-                            .text("Y du sol")
+                            .text("Ground Y")
                             .clamping(egui::SliderClamping::Always),
                     );
                 });
             }
-            egui::CollapsingHeader::new(RichText::new("Protections").color(color::TEXT_DIM))
+            egui::CollapsingHeader::new(RichText::new("Safeguards").color(color::TEXT_DIM))
                 .id_salt("prune-protections")
                 .show(ui, |ui| {
-                    ui.checkbox(&mut self.keep_block_entities, "Garder les blocs à contenu")
-                        .on_hover_text("Coffres, tonneaux, panneaux, spawners… même enfouis.");
-                    ui.checkbox(&mut self.pockets, "Garder les cavités fermées").on_hover_text(
-                        "Une poche d'air sans accès au ciel ni lumière compte comme de l'air visible à partir de \
-                         cette taille.",
+                    ui.checkbox(&mut self.keep_block_entities, "Keep blocks with contents")
+                        .on_hover_text("Chests, barrels, signs, spawners… even when buried.");
+                    ui.checkbox(&mut self.pockets, "Keep sealed cavities").on_hover_text(
+                        "An air pocket with no access to the sky and no light counts as visible air from this size \
+                         up.",
                     );
                     if self.pockets {
                         ui.horizontal(|ui| {
                             ui.add_space(24.0);
-                            ui.label(RichText::new("à partir de").color(color::TEXT_DIM));
+                            ui.label(RichText::new("from").color(color::TEXT_DIM));
                             ui.add(egui::DragValue::new(&mut self.min_pocket).range(1..=1_000_000).speed(4.0));
-                            ui.label(RichText::new("blocs d'air").color(color::TEXT_DIM));
+                            ui.label(RichText::new("air blocks").color(color::TEXT_DIM));
                         });
                     }
                     let bounds = doc.structure().bounds();
-                    if ui.checkbox(&mut self.limit_y, "Ne rien retirer au-dessus d'une hauteur").changed()
+                    if ui.checkbox(&mut self.limit_y, "Remove nothing above a height").changed()
                         && self.limit_y
                         && let Some(b) = bounds
                     {
@@ -597,8 +595,8 @@ impl PruneTool {
         let Some(b) = doc.structure().bounds() else { return };
         ui.label(
             RichText::new(
-                "Retire tout ce qui est sous une hauteur et/ou au-dessus d'une autre. Tape la valeur, ou clique \
-                 sur la cible puis sur un bloc dans la vue 3D pour prendre sa hauteur.",
+                "Removes everything below one height and/or above another. Type the value, or click the target \
+                 then a block in the 3D view to take its height.",
             )
             .color(color::TEXT_DIM)
             .size(12.5),
@@ -607,8 +605,8 @@ impl PruneTool {
         let range = b.min.y..=b.max.y - 1;
         theme::card(ui, |ui| {
             for (bound, label, on, y) in [
-                (Bound::Below, "Retirer sous Y", &mut self.below_on, &mut self.below),
-                (Bound::Above, "Retirer au-dessus de Y", &mut self.above_on, &mut self.above),
+                (Bound::Below, "Remove below Y", &mut self.below_on, &mut self.below),
+                (Bound::Above, "Remove above Y", &mut self.above_on, &mut self.above),
             ] {
                 ui.horizontal(|ui| {
                     ui.checkbox(on, label);
@@ -620,9 +618,7 @@ impl PruneTool {
                             } else {
                                 color::TEXT
                             })))
-                            .on_hover_text(
-                                "Choisir la hauteur en cliquant sur un bloc dans la vue 3D (Échap : annuler)",
-                            );
+                            .on_hover_text("Pick the height by clicking a block in the 3D view (Esc: cancel)");
                         if pick.clicked() {
                             if picking {
                                 self.picking = None;
@@ -636,14 +632,14 @@ impl PruneTool {
                     });
                 });
                 if self.picking == Some(bound) {
-                    ui.label(RichText::new("Clique sur un bloc dans la vue 3D…").color(color::ACCENT).size(12.0));
+                    ui.label(RichText::new("Click a block in the 3D view…").color(color::ACCENT).size(12.0));
                 }
             }
             ui.add_space(2.0);
             if self.heights_conflict() {
                 ui.label(
                     RichText::new(format!(
-                        "{}  La limite basse (Y {}) est au-dessus de la limite haute (Y {}) : tout serait retiré.",
+                        "{}  The lower limit (Y {}) is above the upper limit (Y {}): everything would be removed.",
                         icons::WARNING,
                         self.below,
                         self.above
@@ -653,13 +649,13 @@ impl PruneTool {
                 );
             }
             let kept = match (self.below_on, self.above_on) {
-                (true, true) => format!("Garde de Y {} à Y {}", self.below, self.above),
-                (true, false) => format!("Garde à partir de Y {}", self.below),
-                (false, true) => format!("Garde jusqu'à Y {}", self.above),
-                (false, false) => "Coche au moins une limite.".to_owned(),
+                (true, true) => format!("Keeps Y {} to Y {}", self.below, self.above),
+                (true, false) => format!("Keeps from Y {} up", self.below),
+                (false, true) => format!("Keeps up to Y {}", self.above),
+                (false, false) => "Tick at least one limit.".to_owned(),
             };
             ui.label(
-                RichText::new(format!("{kept}  ·  schematic de Y {} à Y {}", b.min.y, b.max.y - 1))
+                RichText::new(format!("{kept}  ·  schematic from Y {} to Y {}", b.min.y, b.max.y - 1))
                     .color(color::TEXT_FAINT)
                     .size(12.0),
             );
@@ -670,7 +666,7 @@ impl PruneTool {
         let Some(doc) = cx.doc else { return };
         let s = doc.structure();
         ui.label(
-            RichText::new("Retire tous les blocs des types cochés (toute l'eau, toute la végétation…).")
+            RichText::new("Removes every block of the ticked types (all the water, all the vegetation…).")
                 .color(color::TEXT_DIM)
                 .size(12.5),
         );
@@ -708,14 +704,15 @@ impl PruneTool {
                     }
                 }
             }
-            if !self.types.is_empty() && ui.small_button("Tout décocher").clicked() {
+            if !self.types.is_empty() && ui.small_button("Untick all").clicked() {
                 self.types.clear();
             }
         });
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.type_filter)
-                .hint_text(format!("{}  Filtrer…", icons::MAGNIFYING_GLASS))
+                .id(crate::pages::search_id())
+                .hint_text(format!("{}  Filter…", icons::MAGNIFYING_GLASS))
                 .desired_width(f32::INFINITY),
         );
         let needle = self.type_filter.to_lowercase();
@@ -749,32 +746,32 @@ fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome
         let Some(o) = outcome else {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(if running { "Analyse…" } else { "…" }).color(color::TEXT_DIM));
+                ui.label(RichText::new(if running { "Analyzing…" } else { "…" }).color(color::TEXT_DIM));
             });
             return;
         };
         let fraction = o.removed_count as f32 / o.total.max(1) as f32;
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{} blocs retirés", format_count(o.removed_count as u64))).size(20.0).strong(),
+                RichText::new(format!("{} blocks removed", format_count(o.removed_count as u64))).size(20.0).strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(format!("{:.1} %", fraction * 100.0)).color(color::TEXT_DIM));
+                ui.label(RichText::new(format!("{:.1}%", fraction * 100.0)).color(color::TEXT_DIM));
             });
         });
         theme::meter(ui, fraction, color::ACCENT);
         ui.add_space(4.0);
-        theme::kv(ui, "Blocs gardés", format_count((o.total - o.removed_count) as u64));
-        theme::kv(ui, "Économie", format!("≈ {} stacks", format_count(o.removed_count.div_ceil(64) as u64)));
+        theme::kv(ui, "Blocks kept", format_count((o.total - o.removed_count) as u64));
+        theme::kv(ui, "Saved", format!("≈ {} stacks", format_count(o.removed_count.div_ceil(64) as u64)));
         if let Some(a) = &o.analysis {
             if let Some(y) = a.ground_y {
-                theme::kv(ui, "Sol autour", format!("Y {y}"));
+                theme::kv(ui, "Ground around", format!("Y {y}"));
             }
             if a.pockets > 0 {
                 theme::kv(
                     ui,
-                    "Cavités fermées gardées",
-                    format!("{} sur {}", format_count(a.pockets_kept as u64), format_count(a.pockets as u64)),
+                    "Sealed cavities kept",
+                    format!("{} of {}", format_count(a.pockets_kept as u64), format_count(a.pockets as u64)),
                 );
             }
         }
@@ -782,7 +779,7 @@ fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome
             return;
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("Les plus retirés").color(color::TEXT_DIM).size(12.0));
+        ui.label(RichText::new("Most removed").color(color::TEXT_DIM).size(12.0));
         let s = doc.structure();
         for &(st, n) in o.per_state.iter().take(TOP_TYPES) {
             let state = &s.palette[st as usize];
@@ -797,7 +794,7 @@ fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome
         }
         if o.per_state.len() > TOP_TYPES {
             ui.label(
-                RichText::new(format!("et {} autres", o.per_state.len() - TOP_TYPES))
+                RichText::new(format!("and {} more", o.per_state.len() - TOP_TYPES))
                     .color(color::TEXT_FAINT)
                     .size(12.0),
             );

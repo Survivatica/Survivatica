@@ -150,15 +150,15 @@ impl Transform {
         self.matrix() == other.matrix()
     }
 
-    /// Human readable description, e.g. "rotation 90°, miroir X, décalage (13, -2, 7)".
+    /// Human readable description, e.g. "rotation 90°, mirror X, offset (13, -2, 7)".
     pub fn describe(&self) -> String {
         let mirror = match self.mirror {
             Mirror::None => String::new(),
-            Mirror::X => ", miroir X".into(),
-            Mirror::Z => ", miroir Z".into(),
+            Mirror::X => ", mirror X".into(),
+            Mirror::Z => ", mirror Z".into(),
         };
         format!(
-            "rotation {}°{mirror}, décalage ({}, {}, {})",
+            "rotation {}°{mirror}, offset ({}, {}, {})",
             self.rotation.degrees(),
             self.offset.x,
             self.offset.y,

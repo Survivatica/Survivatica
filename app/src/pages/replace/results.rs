@@ -25,8 +25,8 @@ const RARE: Color32 = Color32::from_rgb(0xfb, 0x92, 0x3c);
 
 fn rule_style(rule: Rule) -> (&'static str, Color32) {
     match rule {
-        Rule::Manual => ("Manuel", color::INFO),
-        Rule::Variant => ("Variante", VARIANT),
+        Rule::Manual => ("Manual", color::INFO),
+        Rule::Variant => ("Variant", VARIANT),
         Rule::Family(f) => (families().get(f).name, color::ACCENT),
         Rule::Rare => ("Rare", RARE),
     }
@@ -43,22 +43,24 @@ pub fn is_issue(r: &Row) -> bool {
 }
 
 fn explain(r: &Row) -> String {
-    let mut lines = vec![format!("{} : {} blocs", short(&r.source), format_count(r.count))];
+    let mut lines = vec![format!("{}: {} blocks", short(&r.source), format_count(r.count))];
     for (rule, target) in &r.steps {
         let what = match rule {
-            Rule::Manual => "choix manuel",
-            Rule::Variant => "variante ramenée au bloc de base",
-            Rule::Family(_) => "famille",
-            Rule::Rare => "bloc rare, remplacé par le plus ressemblant",
+            Rule::Manual => "manual choice",
+            Rule::Variant => "variant turned into the base block",
+            Rule::Family(_) => "family",
+            Rule::Rare => "rare block, replaced by the most similar",
         };
-        let name = if target == AIR { "rien (supprimé)" } else { short(target) };
+        let name = if target == AIR { "nothing (deleted)" } else { short(target) };
         lines.push(format!(
-            "  devient {name}  ({what}{})",
+            "  becomes {name}  ({what}{})",
             if let Rule::Family(f) = rule { format!(" {}", family_name(*f)) } else { String::new() }
         ));
     }
     if r.target.is_some() {
-        lines.push("Orientation, propriétés et données du bloc conservées.".into());
+        lines.push("Block orientation, properties and data are kept.".into());
+    } else if r.note == Some(Note::Kept) {
+        lines.push("  kept as is (manual choice)".into());
     }
     lines.join("\n")
 }
@@ -77,7 +79,7 @@ fn block_cell(
         ui.set_width(width);
         ui.spacing_mut().item_spacing.x = 6.0;
         block_icon(ui, cx, colors, id, 22.0);
-        let name = if id == AIR { "rien (supprimé)" } else { short(id) };
+        let name = if id == AIR { "nothing (deleted)" } else { short(id) };
         let text = RichText::new(name).size(13.0);
         ui.add(egui::Label::new(if strong { text.strong().color(color::TEXT_STRONG) } else { text }).truncate());
         if let Some(n) = count {
@@ -102,8 +104,8 @@ impl ReplacePage {
         let finals = self.plan.types_after;
         ui.horizontal(|ui| {
             for (tab, glyph, label) in [
-                (Tab::Changes, icons::SWAP, format!("Changements  {changed}")),
-                (Tab::Result, icons::LIST_CHECKS, format!("Liste à farmer  {finals}")),
+                (Tab::Changes, icons::SWAP, format!("Changes  {changed}")),
+                (Tab::Result, icons::LIST_CHECKS, format!("Farm list  {finals}")),
             ] {
                 let selected = self.tab == tab;
                 let text = RichText::new(format!("{glyph}  {label}")).size(14.0);
@@ -133,17 +135,18 @@ impl ReplacePage {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text(format!("{}  Filtrer par nom…", icons::MAGNIFYING_GLASS))
+                    .id(crate::pages::search_id())
+                    .hint_text(format!("{}  Filter by name…", icons::MAGNIFYING_GLASS))
                     .desired_width(200.0),
             );
             ui.add_space(8.0);
-            ui.label(RichText::new("Grouper :").size(12.0).color(color::TEXT_DIM));
-            if ui.selectable_label(!self.by_target, "par bloc d'origine").clicked() {
+            ui.label(RichText::new("Group:").size(12.0).color(color::TEXT_DIM));
+            if ui.selectable_label(!self.by_target, "by source block").clicked() {
                 self.by_target = false;
             }
             if ui
-                .selectable_label(self.by_target, "par bloc final")
-                .on_hover_text("Regrouper par ce que les blocs deviennent")
+                .selectable_label(self.by_target, "by final block")
+                .on_hover_text("Group by what the blocks become")
                 .clicked()
             {
                 self.by_target = true;
@@ -151,8 +154,14 @@ impl ReplacePage {
         });
         let needle = self.search.to_lowercase();
         let visible = |r: &Row| needle.is_empty() || r.source.contains(&needle) || r.result().contains(&needle);
-        let rows: Vec<usize> =
-            (0..self.plan.rows.len()).filter(|&i| self.plan.rows[i].changed() && visible(&self.plan.rows[i])).collect();
+        // Settled: replaced, or kept on purpose ("don't replace").
+        let rows: Vec<usize> = (0..self.plan.rows.len())
+            .filter(|&i| {
+                let r = &self.plan.rows[i];
+                (r.changed() || r.note == Some(Note::Kept)) && visible(r)
+            })
+            .collect();
+        let min_count = if self.config.rare.enabled { self.config.rare.threshold } else { 0 };
         let issues: Vec<usize> = (0..self.plan.rows.len())
             .filter(|&i| {
                 is_issue(&self.plan.rows[i]) && (needle.is_empty() || self.plan.rows[i].source.contains(&needle))
@@ -163,13 +172,13 @@ impl ReplacePage {
             issues.into_iter().partition(|&i| self.plan.rows[i].note == Some(Note::Protected));
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Afficher :").size(12.0).color(color::TEXT_DIM));
+            ui.label(RichText::new("Show:").size(12.0).color(color::TEXT_DIM));
             let total = rows.len() + issues.len() + special.len();
             for (view, label, n) in [
-                (View::All, "Tout", total),
-                (View::Done, "Déjà réglés", rows.len()),
-                (View::Review, "À vérifier", issues.len()),
-                (View::Special, "Blocs spéciaux", special.len()),
+                (View::All, "All", total),
+                (View::Done, "Settled", rows.len()),
+                (View::Review, "To review", issues.len()),
+                (View::Special, "Special blocks", special.len()),
             ] {
                 let text = RichText::new(format!("{label}  {n}"));
                 let text = if view == View::Review && n > 0 { text.color(color::WARNING) } else { text };
@@ -187,7 +196,7 @@ impl ReplacePage {
         let plan = &self.plan;
         let overrides = &self.config.overrides;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            // "À vérifier" / "Blocs spéciaux" alone skip the settled rows.
+            // "To review" / "Special blocks" alone skip the settled rows.
             if show_done && rows.is_empty() {
                 if view == View::All && issues.is_empty() && special.is_empty() {
                     empty_state(ui, self.config.any_rule() || !overrides.is_empty());
@@ -238,42 +247,69 @@ impl ReplacePage {
             }
 
             if !issues.is_empty() && matches!(view, View::All | View::Review) {
-                let desc = "Une règle voulait les remplacer mais n'a pas trouvé de bon candidat. Pour chacun : \
-                            utiliser le bloc proposé, le garder ou le supprimer. Les boutons du titre s'appliquent \
-                            à toute la liste.";
-                issue_section(ui, cx, colors, plan, &issues, "À vérifier", desc, true, &mut events);
+                let desc = "A rule wanted to replace them but found no good candidate. For each one: use the \
+                            suggested block, keep it or delete it. The buttons in the title apply to the whole \
+                            list.";
+                issue_section(ui, cx, colors, plan, &issues, "To review", desc, true, min_count, &mut events);
             }
             if !special.is_empty() && matches!(view, View::All | View::Special) {
-                let desc = "Utilisés moins de fois que le seuil, mais fonctionnels ou de forme spéciale (coffres, \
-                            redstone, rails, plantes, torches…) : jamais remplacés automatiquement. Pour chacun : \
-                            utiliser le bloc proposé, le garder ou le supprimer.";
-                issue_section(ui, cx, colors, plan, &special, "Blocs spéciaux sous le seuil", desc, false, &mut events);
+                let desc = "Used fewer times than the threshold, but functional or with a special shape (chests, \
+                            redstone, rails, plants, torches…): never replaced automatically. For each one: use the \
+                            suggested block, keep it or delete it.";
+                issue_section(
+                    ui,
+                    cx,
+                    colors,
+                    plan,
+                    &special,
+                    "Special blocks under the threshold",
+                    desc,
+                    false,
+                    min_count,
+                    &mut events,
+                );
             }
         });
         self.events.extend(events);
     }
 
     fn final_list(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
-        let result = self.plan.result();
+        let all = self.plan.result();
         let stacks = StackSizes::embedded();
-        let slots: u64 =
-            result.iter().map(|(id, n, _)| n.div_ceil(u64::from(stacks.get_max_stack_size(id).max(1)))).sum();
-        ui.label(
-            RichText::new(format!(
-                "{} types · {} blocs · ≈ {} stacks, {} shulkers",
-                result.len(),
-                format_count(result.iter().map(|r| r.1).sum()),
-                format_count(slots),
-                format_count(slots.div_ceil(27))
-            ))
-            .color(color::TEXT_DIM),
-        );
+        let slots: u64 = all.iter().map(|(id, n, _)| n.div_ceil(u64::from(stacks.get_max_stack_size(id).max(1)))).sum();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.farm_search)
+                    .id(crate::pages::search_id())
+                    .hint_text(format!("{}  Filter by name…", icons::MAGNIFYING_GLASS))
+                    .desired_width(200.0),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "{} types · {} blocks · ≈ {} stacks, {} shulkers",
+                    all.len(),
+                    format_count(all.iter().map(|r| r.1).sum()),
+                    format_count(slots),
+                    format_count(slots.div_ceil(27))
+                ))
+                .color(color::TEXT_DIM),
+            );
+        });
         ui.add_space(6.0);
-        let colors = &self.colors;
+        // The search also finds a block through the types it replaces.
+        let needle = self.farm_search.to_lowercase();
         let rows = &self.plan.rows;
+        let result: Vec<&(String, u64, Vec<usize>)> = all
+            .iter()
+            .filter(|(id, _, members)| {
+                needle.is_empty() || id.contains(&needle) || members.iter().any(|&i| rows[i].source.contains(&needle))
+            })
+            .collect();
+        let colors = &self.colors;
         let mut events = Vec::new();
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, 30.0, result.len(), |ui, range| {
-            for (id, n, members) in &result[range] {
+            for (id, n, members) in result[range].iter().copied() {
                 ui.horizontal(|ui| {
                     ui.set_height(30.0);
                     let w = (ui.available_width() - 260.0).max(160.0);
@@ -282,7 +318,7 @@ impl ReplacePage {
                         if icon_button(
                             ui,
                             icons::MAP_PIN,
-                            "Trouver ces blocs dans le build (ce bloc et ceux qu'il remplace)",
+                            "Find these blocks in the build (this block and the ones it replaces)",
                         ) {
                             let ids: Vec<String> = members.iter().map(|&i| rows[i].source.clone()).collect();
                             events.push(Event::Locate(short(id).to_owned(), ids));
@@ -303,12 +339,8 @@ impl ReplacePage {
                                 .iter()
                                 .map(|r| format!("{} ({})", short(&r.source), format_count(r.count)))
                                 .collect();
-                            theme::badge(
-                                ui,
-                                format!("+{} fusionné{}", merged.len(), if merged.len() > 1 { "s" } else { "" }),
-                                color::ACCENT,
-                            )
-                            .on_hover_text(format!("Remplace aussi :\n{}", list.join("\n")));
+                            theme::badge(ui, format!("+{} merged", merged.len()), color::ACCENT)
+                                .on_hover_text(format!("Also replaces:\n{}", list.join("\n")));
                         }
                     });
                 });
@@ -329,6 +361,7 @@ fn issue_section(
     title: &str,
     description: &str,
     nearest: bool,
+    min_count: u64,
     events: &mut Vec<Event>,
 ) {
     ui.add_space(14.0);
@@ -339,32 +372,32 @@ fn issue_section(
         ui.label(RichText::new(format!("{title} ({})", rows.len())).strong().color(tint));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .button(format!("{}  Garder tel quel", icons::PROHIBIT))
-                .on_hover_text("Ne remplacer aucun de ces blocs (ils ne seront plus signalés)")
+                .button(format!("{}  Keep as is", icons::PROHIBIT))
+                .on_hover_text("Replace none of these blocks (they will no longer be flagged)")
                 .clicked()
             {
                 events.push(Event::SetOverride(sources(), Override::Keep));
             }
             if nearest
                 && ui
-                    .button(format!("{}  Tout remplacer par le proposé", icons::MAGIC_WAND))
+                    .button(format!("{}  Replace all with the suggestion", icons::MAGIC_WAND))
                     .on_hover_text(
-                        "Remplacer chacun par le bloc de même forme le plus ressemblant de la liste, même si la \
-                         ressemblance est faible",
+                        "Replace each one with the most similar block of the same shape in the list, even if the \
+                         similarity is low",
                     )
                     .clicked()
             {
-                let pool: Vec<String> = plan.result().into_iter().map(|(id, ..)| id).collect();
+                let pool = stand_ins(plan, min_count);
                 let rgb = |id: &str| colors.rgb(id);
                 for &i in rows {
-                    if let Some(t) = closest(&plan.rows[i], &pool, &rgb) {
+                    if let Some((t, _)) = recommended(&plan.rows[i], &pool, &rgb) {
                         events.push(Event::SetOverride(vec![plan.rows[i].source.clone()], Override::Replace(t)));
                     }
                 }
             }
             if ui
-                .button(RichText::new(format!("{}  Tout supprimer", icons::TRASH)).color(color::ERROR))
-                .on_hover_text("Retirer tous ces blocs de la schematic (annulable)")
+                .button(RichText::new(format!("{}  Delete all", icons::TRASH)).color(color::ERROR))
+                .on_hover_text("Remove all these blocks from the schematic (can be undone)")
                 .clicked()
             {
                 events.push(Event::SetOverride(sources(), Override::Replace(AIR.to_owned())));
@@ -373,34 +406,34 @@ fn issue_section(
     });
     ui.label(RichText::new(description).color(color::TEXT_DIM).size(12.0));
     ui.add_space(4.0);
-    let pool: Vec<String> = plan.result().into_iter().map(|(id, ..)| id).collect();
+    let pool = stand_ins(plan, min_count);
     let rgb = |id: &str| colors.rgb(id);
     for &i in rows {
         let r = &plan.rows[i];
-        issue_row(ui, cx, colors, r, recommended(r, &pool, &rgb), events);
+        let proposed = recommended(r, &pool, &rgb)
+            .map(|(id, sim)| (pool.iter().find(|(p, _)| *p == id).map_or(0, |(_, n)| *n), id, sim));
+        issue_row(ui, cx, colors, r, proposed, events);
     }
+}
+
+/// Blocks a row may become: what stays in the final list, with its number of
+/// blocks, minus the types under the rare threshold (they are themselves
+/// to be replaced, so proposing them would only move the problem).
+fn stand_ins(plan: &litestudio_substitute::Plan, min_count: u64) -> Vec<(String, u64)> {
+    plan.result().into_iter().filter(|(_, n, _)| *n >= min_count).map(|(id, n, _)| (id, n)).collect()
 }
 
 /// Block proposed for an unresolved row, with its colour similarity: the
 /// rare rule's nearest candidate, else the most similar block of the same
 /// form in the final list.
-fn recommended(r: &Row, pool: &[String], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<(String, f32)> {
-    if let Some(Note::NoSimilar { nearest: Some((id, s)) }) = &r.note {
+fn recommended(r: &Row, pool: &[(String, u64)], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<(String, f32)> {
+    if let Some(Note::NoSimilar { nearest: Some((id, s)) }) = &r.note
+        && pool.iter().any(|(p, _)| p == id)
+    {
         return Some((id.clone(), *s));
     }
-    suggestions(&r.source, pool.iter().map(String::as_str).filter(|id| *id != r.source), rgb).into_iter().next()
-}
-
-/// Closest block of the same form for an unresolved row: the rare rule's
-/// nearest candidate, else the most similar block of the final list.
-fn closest(r: &Row, pool: &[String], rgb: &dyn Fn(&str) -> [u8; 3]) -> Option<String> {
-    match &r.note {
-        Some(Note::NoSimilar { nearest: Some((id, _)) }) => return Some(id.clone()),
-        // Containers, redstone, plants...: no automatic stand-in makes sense.
-        Some(Note::Protected) => return None,
-        _ => {}
-    }
-    suggestions(&r.source, pool.iter().map(String::as_str), rgb).into_iter().next().map(|(id, _)| id)
+    let ids = pool.iter().map(|(id, _)| id.as_str()).filter(|id| *id != r.source);
+    suggestions(&r.source, ids, rgb).into_iter().next()
 }
 
 fn empty_state(ui: &mut egui::Ui, rules_on: bool) {
@@ -409,12 +442,12 @@ fn empty_state(ui: &mut egui::Ui, rules_on: bool) {
         ui.label(theme::icon(icons::MAGIC_WAND, 44.0).color(color::TEXT_FAINT));
         ui.add_space(8.0);
         if rules_on {
-            ui.label(RichText::new("Aucun changement avec ces règles").size(16.0).strong());
-            ui.label(RichText::new("Ajuste les seuils ou les matériaux à garder.").color(color::TEXT_DIM));
+            ui.label(RichText::new("No changes with these rules").size(16.0).strong());
+            ui.label(RichText::new("Adjust the thresholds or the materials to keep.").color(color::TEXT_DIM));
         } else {
-            ui.label(RichText::new("Rien à remplacer pour l'instant").size(16.0).strong());
+            ui.label(RichText::new("Nothing to replace yet").size(16.0).strong());
             ui.label(
-                RichText::new("Active une règle à gauche, choisis un préréglage, ou ajoute un remplacement manuel.")
+                RichText::new("Turn on a rule on the left, pick a preset, or add a manual replacement.")
                     .color(color::TEXT_DIM),
             );
         }
@@ -424,14 +457,14 @@ fn empty_state(ui: &mut egui::Ui, rules_on: bool) {
 fn target_header(ui: &mut egui::Ui, cx: &mut PageContext, colors: &ColorTable, id: &str, total: u64, merged: usize) {
     ui.horizontal(|ui| {
         block_icon(ui, cx, colors, id, 24.0);
-        let name = if id == AIR { "Supprimés" } else { short(id) };
+        let name = if id == AIR { "Deleted" } else { short(id) };
         ui.label(RichText::new(name).size(14.0).strong().color(color::TEXT_STRONG));
         if total > 0 {
             ui.label(
-                RichText::new(format!("{} blocs au total", format_count(total))).size(12.0).color(color::TEXT_DIM),
+                RichText::new(format!("{} blocks in total", format_count(total))).size(12.0).color(color::TEXT_DIM),
             );
         }
-        theme::badge(ui, format!("absorbe {merged} type{}", if merged > 1 { "s" } else { "" }), color::ACCENT);
+        theme::badge(ui, format!("absorbs {merged} type{}", if merged > 1 { "s" } else { "" }), color::ACCENT);
     });
 }
 
@@ -468,26 +501,32 @@ fn change_row(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if overridden {
-                        if icon_button(ui, icons::ARROW_COUNTER_CLOCKWISE, "Revenir au choix automatique") {
+                        if icon_button(ui, icons::ARROW_COUNTER_CLOCKWISE, "Back to automatic choice") {
                             events.push(Event::ClearOverride(r.source.clone()));
                         }
-                    } else if icon_button(ui, icons::PROHIBIT, "Ne pas remplacer ce bloc") {
+                    } else if icon_button(ui, icons::PROHIBIT, "Don't replace this block") {
                         events.push(Event::SetOverride(vec![r.source.clone()], Override::Keep));
                     }
-                    if icon_button(ui, icons::PENCIL_SIMPLE, "Choisir un autre bloc") {
+                    if icon_button(ui, icons::PENCIL_SIMPLE, "Choose another block") {
                         events.push(Event::OpenPicker(vec![r.source.clone()]));
                     }
-                    if icon_button(ui, icons::MAP_PIN, "Trouver ce bloc dans le build et comparer avant / après") {
-                        let label = format!("{} devient {}", short(&r.source), short(r.result()));
+                    if icon_button(ui, icons::MAP_PIN, "Find this block in the build and compare before / after") {
+                        let label = format!("{} becomes {}", short(&r.source), short(r.result()));
                         events.push(Event::Locate(label, vec![r.source.clone()]));
                     }
                     if let Some(s) = r.similarity {
-                        theme::badge(ui, format!("{:.0} %", s * 100.0), theme::similarity_color(s))
-                            .on_hover_text("Ressemblance des couleurs entre le bloc d'origine et son remplaçant");
+                        theme::badge(ui, format!("{:.0}%", s * 100.0), theme::similarity_color(s))
+                            .on_hover_text("Color similarity between the source block and its stand-in");
+                    }
+                    if r.changed() && r.result() != AIR {
+                        colour_pair(ui, colors.rgb(&r.source), colors.rgb(r.result()));
                     }
                     if let Some(rule) = r.rule {
                         let (label, c) = rule_style(rule);
                         theme::badge(ui, label, c);
+                    } else if r.note == Some(Note::Kept) {
+                        theme::badge(ui, "Kept", color::INFO)
+                            .on_hover_text("Manual choice: this block is not replaced");
                     }
                 });
             });
@@ -502,7 +541,7 @@ fn issue_row(
     cx: &mut PageContext,
     colors: &ColorTable,
     r: &Row,
-    proposed: Option<(String, f32)>,
+    proposed: Option<(u64, String, f32)>,
     events: &mut Vec<Event>,
 ) {
     egui::Frame::new()
@@ -517,21 +556,22 @@ fn issue_row(
                 block_cell(ui, cx, colors, &r.source, Some(r.count), w, false);
                 let why = match &r.note {
                     Some(Note::NoEquivalent(f)) => {
-                        format!("{} : aucun matériau gardé n'existe sous cette forme", family_name(*f))
+                        format!("{}: no kept material exists in this shape", family_name(*f))
                     }
-                    Some(Note::NoSimilar { nearest: Some(_) }) => "Rare : aucun bloc assez ressemblant".to_owned(),
+                    Some(Note::NoSimilar { nearest: Some(_) }) => "Rare: no block similar enough".to_owned(),
                     Some(Note::NoSimilar { nearest: None }) => {
-                        "Rare : aucun bloc de même forme dans la liste".to_owned()
+                        "Rare: no block of the same shape in the list".to_owned()
                     }
-                    Some(Note::Protected) => "Bloc spécial".to_owned(),
+                    Some(Note::Protected) => "Special block".to_owned(),
                     _ => String::new(),
                 };
                 // The proposed block right after the block: what it would become.
-                if let Some((id, s)) = &proposed
-                    && proposed_button(ui, cx, colors, id, *s)
+                if let Some((count, id, s)) = &proposed
+                    && proposed_button(ui, cx, colors, id, *count, *s)
                         .on_hover_text(format!(
-                            "Remplacer par {} (couleurs ressemblantes à {:.0} %)",
+                            "Replace with {} ({} blocks in the final list, colors {:.0}% similar)",
                             short(id),
+                            format_count(*count),
                             s * 100.0
                         ))
                         .clicked()
@@ -539,10 +579,10 @@ fn issue_row(
                     events.push(Event::SetOverride(vec![r.source.clone()], Override::Replace(id.clone())));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, icons::MAP_PIN, "Trouver ce bloc dans le build") {
+                    if icon_button(ui, icons::MAP_PIN, "Find this block in the build") {
                         events.push(Event::Locate(short(&r.source).to_owned(), vec![r.source.clone()]));
                     }
-                    if icon_button(ui, icons::PENCIL_SIMPLE, "Choisir un autre bloc…") {
+                    if icon_button(ui, icons::PENCIL_SIMPLE, "Choose another block…") {
                         events.push(Event::OpenPicker(vec![r.source.clone()]));
                     }
                     ui.add_space(4.0);
@@ -551,13 +591,13 @@ fn issue_row(
                             egui::Button::new(theme::icon(icons::TRASH, 14.0).color(color::ERROR))
                                 .min_size(egui::vec2(28.0, 24.0)),
                         )
-                        .on_hover_text("Supprimer ce bloc de la schematic");
+                        .on_hover_text("Delete this block from the schematic");
                     if delete.clicked() {
                         events.push(Event::SetOverride(vec![r.source.clone()], Override::Replace(AIR.to_owned())));
                     }
                     let keep = ui
                         .add(egui::Button::new(theme::icon(icons::PROHIBIT, 14.0)).min_size(egui::vec2(28.0, 24.0)))
-                        .on_hover_text("Ne pas le remplacer : garder ce bloc tel quel (il ne sera plus signalé)");
+                        .on_hover_text("Don't replace it: keep this block as is (it will no longer be flagged)");
                     if keep.clicked() {
                         events.push(Event::SetOverride(vec![r.source.clone()], Override::Keep));
                     }
@@ -568,12 +608,35 @@ fn issue_row(
     ui.add_space(3.0);
 }
 
+/// Two colour swatches, before and after, touching: the difference shows at
+/// a glance.
+fn colour_pair(ui: &mut egui::Ui, before: [u8; 3], after: [u8; 3]) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 16.0), Sense::hover());
+    let p = ui.painter();
+    let half = rect.width() / 2.0;
+    let left = egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
+    let right = egui::Rect::from_min_size(rect.min + egui::vec2(half, 0.0), egui::vec2(half, rect.height()));
+    p.rect_filled(
+        left,
+        egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 },
+        Color32::from_rgb(before[0], before[1], before[2]),
+    );
+    p.rect_filled(
+        right,
+        egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
+        Color32::from_rgb(after[0], after[1], after[2]),
+    );
+    p.rect_stroke(rect, 4, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
+    response.on_hover_text("Average color before (left) and after (right)");
+}
+
 /// Clickable "use this block" chip: arrow, icon, name and similarity.
 fn proposed_button(
     ui: &mut egui::Ui,
     cx: &mut PageContext,
     colors: &ColorTable,
     id: &str,
+    count: u64,
     similarity: f32,
 ) -> egui::Response {
     let id_salt = ("proposed", id.to_owned(), ui.next_auto_id());
@@ -591,7 +654,8 @@ fn proposed_button(
                         ui.label(theme::icon(icons::ARROW_RIGHT, 12.0).color(color::ACCENT));
                         block_icon(ui, cx, colors, id, 18.0);
                         ui.label(RichText::new(short(id)).size(12.5).color(color::TEXT_STRONG));
-                        theme::badge(ui, format!("{:.0} %", similarity * 100.0), theme::similarity_color(similarity));
+                        ui.label(RichText::new(format_count(count)).size(11.5).color(color::TEXT_DIM));
+                        theme::badge(ui, format!("{:.0}%", similarity * 100.0), theme::similarity_color(similarity));
                     });
                 });
         })

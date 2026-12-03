@@ -60,8 +60,8 @@ pub fn delete_types(cx: &mut PageContext, structure: &Structure, ids: &[String])
         return;
     }
     let names: Vec<&str> = ids.iter().map(|id| short(id)).collect();
-    let what = if names.len() <= 3 { names.join(", ") } else { format!("{} types de blocs", names.len()) };
-    let label = format!("Supprimé : {what} ({} blocs)", format_count(removed as u64));
+    let what = if names.len() <= 3 { names.join(", ") } else { format!("{} block types", names.len()) };
+    let label = format!("Deleted: {what} ({} blocks)", format_count(removed as u64));
     cx.push(Action::Edit { label, structure: Arc::new(out) });
 }
 
@@ -77,7 +77,7 @@ impl InspectTool {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(doc.title()).strong().size(15.0));
                 if !s.metadata.author.is_empty() {
-                    ui.label(RichText::new(format!("par {}", s.metadata.author)).color(color::TEXT_DIM));
+                    ui.label(RichText::new(format!("by {}", s.metadata.author)).color(color::TEXT_DIM));
                 }
             });
             let mut facts = Vec::new();
@@ -85,41 +85,41 @@ impl InspectTool {
                 let d = b.size();
                 facts.push(format!("{} × {} × {}", d.x, d.y, d.z));
             }
-            facts.push(format!("{} blocs", format_count(s.block_count() as u64)));
+            facts.push(format!("{} blocks", format_count(s.block_count() as u64)));
             if let Some(v) = minecraft_version(s.data_version) {
                 facts.push(format!("MC {v}"));
             }
             ui.label(RichText::new(facts.join("  ·  ")).color(color::TEXT_DIM).size(12.5));
-            egui::CollapsingHeader::new(RichText::new("Détails").size(12.5).color(color::TEXT_DIM))
+            egui::CollapsingHeader::new(RichText::new("Details").size(12.5).color(color::TEXT_DIM))
                 .id_salt("inspect-details")
                 .show(ui, |ui| {
-                    theme::kv(ui, "États de blocs", format_count(s.palette.len() as u64 - 1));
+                    theme::kv(ui, "Block states", format_count(s.palette.len() as u64 - 1));
                     theme::kv(ui, "Tile entities", format_count(s.tile_entities.len() as u64));
-                    theme::kv(ui, "Entités", format_count(s.entities.len() as u64));
+                    theme::kv(ui, "Entities", format_count(s.entities.len() as u64));
                     theme::kv(ui, "Data version", s.data_version.to_string());
                     if doc.regions.len() > 1 {
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Régions du fichier").color(color::TEXT_DIM).size(12.0));
+                        ui.label(RichText::new("Regions in the file").color(color::TEXT_DIM).size(12.0));
                         for r in &doc.regions {
                             region_row(ui, cx, r);
                         }
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Performances").color(color::TEXT_DIM).size(12.0));
+                    ui.label(RichText::new("Performance").color(color::TEXT_DIM).size(12.0));
                     let (sc, fs) = (cx.viewport.scene_stats, cx.viewport.frame_stats);
-                    theme::kv(ui, "Images / s", format!("{:.0}", cx.viewport.fps()));
-                    theme::kv(ui, "Chunks visibles", format!("{} / {}", fs.visible_chunks, sc.chunks));
+                    theme::kv(ui, "Frames / s", format!("{:.0}", cx.viewport.fps()));
+                    theme::kv(ui, "Visible chunks", format!("{} / {}", fs.visible_chunks, sc.chunks));
                     theme::kv(
                         ui,
-                        "Faces dessinées",
+                        "Drawn faces",
                         format!("{} / {}", format_count(fs.drawn_quads), format_count(sc.quads)),
                     );
                     theme::kv(
                         ui,
-                        "Mémoire GPU",
+                        "GPU memory",
                         format!("{} / {}", format_bytes(sc.gpu_bytes_used), format_bytes(sc.gpu_bytes_reserved)),
                     );
-                    theme::kv(ui, "Chargement", format!("{:.0?}", doc.load_time));
+                    theme::kv(ui, "Load time", format!("{:.0?}", doc.load_time));
                 });
         });
 
@@ -152,18 +152,18 @@ impl InspectTool {
                         });
                     });
                     ui.label(
-                        RichText::new("Clic molette ou I : n'afficher que ce type (ou le retirer)")
+                        RichText::new("Middle click or I: show only this type (or remove it)")
                             .color(color::TEXT_FAINT)
                             .size(11.5),
                     );
                 }
                 None => {
                     ui.label(
-                        RichText::new(format!("{}  Survole un bloc dans la vue 3D", icons::CURSOR_CLICK))
+                        RichText::new(format!("{}  Hover a block in the 3D view", icons::CURSOR_CLICK))
                             .color(color::TEXT_DIM),
                     );
                     ui.label(
-                        RichText::new("Clic molette ou I sur un bloc : n'afficher que ce type")
+                        RichText::new("Middle click or I on a block: show only that type")
                             .color(color::TEXT_FAINT)
                             .size(11.5),
                     );
@@ -176,7 +176,17 @@ impl InspectTool {
         let types = block_types(view);
         let shown: Vec<&BlockType> = types.iter().filter(|t| cx.filters.shows_block_type(&t.id)).collect();
         ui.horizontal(|ui| {
-            theme::section_title(ui, icons::LIST_BULLETS, &format!("Blocs utilisés · {} types", types.len()));
+            theme::section_title(ui, icons::LIST_BULLETS, &format!("Blocks used · {} types", types.len()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(format!("{}  Copy", icons::EXPORT))
+                    .on_hover_text("Copies the list (block, count, stacks, %) to paste into a spreadsheet or a message")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(block_list_text(&types, s.block_count()));
+                    cx.notify(crate::notifications::Level::Info, "Block list copied");
+                }
+            });
         });
         if !shown.is_empty() {
             let ids: Vec<String> = shown.iter().map(|t| t.id.clone()).collect();
@@ -189,15 +199,14 @@ impl InspectTool {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "{} type{} affiché{} · {} blocs",
+                                "{} type{} shown · {} blocks",
                                 ids.len(),
-                                if ids.len() > 1 { "s" } else { "" },
                                 if ids.len() > 1 { "s" } else { "" },
                                 format_count(blocks)
                             ))
                             .color(color::TEXT),
                         );
-                        if ui.small_button(format!("{}  Tout afficher", icons::EYE)).clicked() {
+                        if ui.small_button(format!("{}  Show all", icons::EYE)).clicked() {
                             for id in &ids {
                                 cx.filters.toggle_block_type(id);
                             }
@@ -205,10 +214,10 @@ impl InspectTool {
                         let delete = ui
                             .add_enabled(
                                 !previewing && !cx.busy,
-                                egui::Button::new(format!("{}  Supprimer", icons::TRASH)).small(),
+                                egui::Button::new(format!("{}  Delete", icons::TRASH)).small(),
                             )
-                            .on_hover_text("Supprime tous ces blocs de la schematic (annulable avec Ctrl+Z)")
-                            .on_disabled_hover_text("Ferme l'aperçu d'abord");
+                            .on_hover_text("Deletes all these blocks from the schematic (undo with Ctrl+Z)")
+                            .on_disabled_hover_text("Close the preview first");
                         if delete.clicked() {
                             delete_types(cx, &doc.structure().clone(), &ids);
                             for id in &ids {
@@ -221,6 +230,7 @@ impl InspectTool {
         }
         ui.add(
             egui::TextEdit::singleline(&mut self.palette_filter)
+                .id(crate::pages::search_id())
                 .hint_text(format!("{}  Filtrer…", icons::MAGNIFYING_GLASS))
                 .desired_width(f32::INFINITY),
         );
@@ -252,9 +262,9 @@ impl InspectTool {
                         .response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(if on {
-                            "Ne plus l'afficher seul"
+                            "Stop showing it alone"
                         } else {
-                            "N'afficher que ce type (plusieurs possibles)"
+                            "Show only this type (several allowed)"
                         })
                         .clicked();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -270,11 +280,11 @@ impl InspectTool {
                                         .frame(false),
                                 )
                                 .on_hover_text(format!(
-                                    "Supprimer les {} blocs {} (annulable)",
+                                    "Delete the {} {} blocks (undoable)",
                                     format_count(t.count),
                                     short(&t.id)
                                 ))
-                                .on_disabled_hover_text("Ferme l'aperçu d'abord");
+                                .on_disabled_hover_text("Close the preview first");
                             if trash.clicked() {
                                 delete = Some(t.id.clone());
                             }
@@ -289,16 +299,24 @@ impl InspectTool {
                                     .frame(false),
                                 )
                                 .on_hover_text(if on {
-                                    "Ne plus l'afficher seul"
+                                    "Stop showing it alone"
                                 } else {
-                                    "N'afficher que ce type (plusieurs possibles)"
+                                    "Show only this type (several allowed)"
                                 });
                             if eye.clicked() {
                                 toggle = Some(t.id.clone());
                             }
                         }
+                        let share = t.count as f32 / total * 100.0;
+                        ui.label(RichText::new(percent(share)).color(color::TEXT_FAINT).size(11.5));
+                        ui.label(
+                            RichText::new(format!("{} st.", format_count(stacks(&t.id, t.count))))
+                                .color(color::TEXT_FAINT)
+                                .size(11.5),
+                        )
+                        .on_hover_text("Stacks to farm");
                         ui.label(RichText::new(format_count(t.count)).color(color::TEXT_DIM).size(12.5))
-                            .on_hover_text(format!("{:.1} % des blocs", t.count as f32 / total * 100.0));
+                            .on_hover_text(format!("{share:.1}% of the blocks"));
                     });
                 });
                 if row_click {
@@ -316,19 +334,43 @@ impl InspectTool {
     }
 }
 
+/// Stacks of `count` blocks of `id` (64, 16 or 1 per stack).
+fn stacks(id: &str, count: u64) -> u64 {
+    count.div_ceil(u64::from(litestudio_materials::StackSizes::embedded().get_max_stack_size(id).max(1)))
+}
+
+/// "17%", "0.4%", "<0.1%".
+fn percent(share: f32) -> String {
+    match share {
+        s if s >= 10.0 => format!("{s:.0}%"),
+        s if s >= 0.1 => format!("{s:.1}%"),
+        _ => "<0.1%".to_owned(),
+    }
+}
+
+/// Tab-separated list of the block types, for a spreadsheet or a message.
+fn block_list_text(types: &[BlockType], total: usize) -> String {
+    let mut out = String::from("block\tcount\tstacks\t%\n");
+    for t in types {
+        let share = t.count as f64 / total.max(1) as f64 * 100.0;
+        out.push_str(&format!("{}\t{}\t{}\t{share:.2}\n", short(&t.id), t.count, stacks(&t.id, t.count)));
+    }
+    out
+}
+
 fn region_row(ui: &mut egui::Ui, cx: &mut PageContext, r: &crate::document::SourceRegion) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(&r.name).strong());
         let d = r.bounds.size();
         ui.label(
-            RichText::new(format!("{}×{}×{} · {} blocs", d.x, d.y, d.z, format_count(r.blocks as u64)))
+            RichText::new(format!("{}×{}×{} · {} blocks", d.x, d.y, d.z, format_count(r.blocks as u64)))
                 .color(color::TEXT_DIM)
                 .size(12.0),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let label = format!("Région {}", r.name);
+            let label = format!("Region {}", r.name);
             let on = cx.filters.regions.iter().any(|(l, _)| *l == label);
-            let tip = if on { "Ne plus isoler cette région" } else { "Isoler cette région (plusieurs possibles)" };
+            let tip = if on { "Stop isolating this region" } else { "Isolate this region (several allowed)" };
             let glyph = theme::icon(icons::EYE, 14.0).color(if on { color::ACCENT } else { color::TEXT });
             if ui.add(egui::Button::new(glyph).small()).on_hover_text(tip).clicked() {
                 cx.filters.toggle_region(&label, Arc::from(vec![r.bounds]));
@@ -338,4 +380,24 @@ fn region_row(ui: &mut egui::Ui, cx: &mut PageContext, r: &crate::document::Sour
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_list_is_tab_separated_with_stacks() {
+        let types = vec![
+            BlockType { id: "minecraft:stone".into(), sample: 1, count: 130 },
+            BlockType { id: "minecraft:oak_sign".into(), sample: 2, count: 20 },
+        ];
+        let text = block_list_text(&types, 150);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "block\tcount\tstacks\t%");
+        assert_eq!(lines[1], "stone\t130\t3\t86.67");
+        assert_eq!(lines[2], "oak_sign\t20\t2\t13.33", "signs stack by 16");
+        assert_eq!(percent(42.4), "42%");
+        assert_eq!(percent(0.05), "<0.1%");
+    }
 }

@@ -3,8 +3,8 @@
 //!
 //! Left: the rules (manual replacements, decorative variants, families,
 //! rare blocks). Right: what every block type becomes and why, or the final
-//! list to farm. Nothing changes until "Appliquer", which is one undoable
-//! edit; "Aperçu 3D" shows the result first.
+//! list to farm. Nothing changes until "Apply", which is one undoable
+//! edit; "3D preview" shows the result first.
 
 mod picker;
 mod results;
@@ -29,7 +29,7 @@ use crate::theme::{self, color, format_count};
 
 use picker::Picker;
 
-pub const PREVIEW_LABEL: &str = "Résultat du remplacement";
+pub const PREVIEW_LABEL: &str = "Replacement result";
 
 type ColorMap = HashMap<String, [u8; 3]>;
 
@@ -80,7 +80,7 @@ impl ColorTable {
             Some(packs) => {
                 self.job = Some((
                     generation,
-                    Job::spawn("Couleurs des blocs", &cx.ctx, move |_| {
+                    Job::spawn("Block colors", &cx.ctx, move |_| {
                         let states: Vec<BlockState> =
                             BlockCatalog::embedded().blocks().iter().map(|b| b.default_state()).collect();
                         let baked = litestudio_assets::bake_palette(&packs, &states);
@@ -118,6 +118,10 @@ pub struct ReplacePage {
     tab: Tab,
     by_target: bool,
     search: String,
+    /// Name typed for a new saved preset.
+    preset_name: String,
+    /// Filter of the final list.
+    farm_search: String,
     view: results::View,
     /// Families whose unused materials are listed too.
     show_all_materials: BTreeSet<litestudio_substitute::FamilyId>,
@@ -137,6 +141,8 @@ impl Default for ReplacePage {
             tab: Tab::Changes,
             by_target: false,
             search: String::new(),
+            preset_name: String::new(),
+            farm_search: String::new(),
             view: results::View::All,
             show_all_materials: BTreeSet::new(),
             picker: None,
@@ -229,7 +235,7 @@ impl ReplacePage {
         egui::Panel::top("replace-header")
             .frame(egui::Frame::new().fill(color::BG).inner_margin(Margin { left: 24, right: 24, top: 18, bottom: 12 }))
             .show(ui, |ui| self.header(ui, cx, busy));
-        // The rules never take more than ~45 % of the page, so the list stays readable.
+        // The rules never take more than ~45% of the page, so the list stays readable.
         let max_rules = (ui.available_width() * 0.45).clamp(340.0, 640.0);
         egui::Panel::left("replace-rules")
             .resizable(true)
@@ -286,12 +292,12 @@ impl ReplacePage {
                 ui.set_max_width((ui.available_width() - 430.0).max(260.0));
                 ui.horizontal(|ui| {
                     ui.label(theme::icon(super::Page::Replace.icon(), 24.0).color(color::ACCENT));
-                    ui.label(RichText::new("Remplacer et simplifier").size(22.0).strong().color(color::TEXT_STRONG));
+                    ui.label(RichText::new("Replace & simplify").size(22.0).strong().color(color::TEXT_STRONG));
                 });
                 ui.label(
                     RichText::new(
-                        "Moins de types de blocs différents à farmer en survie. Les blocs gardent leur forme, \
-                         leur orientation et leurs données ; rien n'est modifié avant « Appliquer ».",
+                        "Fewer different block types to farm in survival. Blocks keep their shape, \
+                         orientation and data; nothing changes until \"Apply\".",
                     )
                     .color(color::TEXT_DIM),
                 );
@@ -299,16 +305,16 @@ impl ReplacePage {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let changes = changed_blocks > 0;
                 ui.add_enabled_ui(changes && !busy, |ui| {
-                    let label = format!("{}  Appliquer", icons::CHECK);
+                    let label = format!("{}  Apply", icons::CHECK);
                     if theme::primary_button(ui, label)
-                        .on_hover_text("Une seule modification, annulable avec Ctrl+Z")
-                        .on_disabled_hover_text("Aucun changement à appliquer")
+                        .on_hover_text("A single edit, undo with Ctrl+Z")
+                        .on_disabled_hover_text("No changes to apply")
                         .clicked()
                         && let Some(doc) = cx.doc
                     {
                         let (structure, changed) = self.build(&doc.view);
                         let label = format!(
-                            "Simplification : {before} types ramenés à {after} ({} blocs)",
+                            "Simplify: {before} types down to {after} ({} blocks)",
                             format_count(changed as u64)
                         );
                         if doc.preview.is_some() {
@@ -317,28 +323,24 @@ impl ReplacePage {
                         cx.push(Action::Edit { label, structure: Arc::new(structure) });
                         cx.notify(
                             crate::notifications::Level::Success,
-                            format!(
-                                "{after} types de blocs au lieu de {before}. Ctrl+Z pour annuler, Ctrl+S pour exporter."
-                            ),
+                            format!("{after} block types instead of {before}. Ctrl+Z to undo, Ctrl+S to export."),
                         );
                     }
-                    let b = egui::Button::new(format!("{}  Aperçu 3D", icons::CUBE)).min_size(egui::vec2(0.0, 34.0));
-                    if ui.add(b).on_hover_text("Voir le résultat dans la vue 3D avant d'appliquer").clicked()
+                    let b = egui::Button::new(format!("{}  3D preview", icons::CUBE)).min_size(egui::vec2(0.0, 34.0));
+                    if ui.add(b).on_hover_text("See the result in the 3D view before applying").clicked()
                         && let Some(doc) = cx.doc
                     {
                         let (structure, _) = self.build(&doc.view);
                         cx.push(Action::Preview(Some((PREVIEW_LABEL.to_owned(), Arc::new(structure)))));
                         cx.push(Action::Navigate(Page::Inspect));
                     }
-                    let b = egui::Button::new(format!("{}  Où sont-ils ?", icons::EYE)).min_size(egui::vec2(0.0, 34.0));
-                    if ui
-                        .add(b)
-                        .on_hover_text("Trouver les blocs qui vont changer dans le build, zone par zone")
-                        .clicked()
+                    let b =
+                        egui::Button::new(format!("{}  Where are they?", icons::EYE)).min_size(egui::vec2(0.0, 34.0));
+                    if ui.add(b).on_hover_text("Find the blocks that will change in the build, area by area").clicked()
                     {
                         let ids: Vec<String> =
                             self.plan.rows.iter().filter(|r| r.changed()).map(|r| r.source.clone()).collect();
-                        let label = format!("Blocs à remplacer ({} types)", ids.len());
+                        let label = format!("Blocks to replace ({} types)", ids.len());
                         self.events.push(Event::Locate(label, ids));
                     }
                 });
@@ -349,57 +351,115 @@ impl ReplacePage {
         ui.horizontal(|ui| {
             let removed = before.saturating_sub(after);
             let pct = if before > 0 { removed as f32 / before as f32 * 100.0 } else { 0.0 };
-            kpi(ui, icons::CUBE, "Types de blocs à farmer", |ui| {
+            kpi(ui, icons::CUBE, "Block types to farm", |ui| {
                 ui.label(RichText::new(before.to_string()).size(22.0).color(color::TEXT_DIM));
                 ui.label(theme::icon(icons::ARROW_RIGHT, 16.0).color(color::TEXT_FAINT));
                 ui.label(RichText::new(after.to_string()).size(22.0).strong().color(color::TEXT_STRONG));
                 if removed > 0 {
-                    theme::badge(ui, format!("−{removed}  (−{pct:.0} %)"), color::ACCENT);
+                    theme::badge(ui, format!("−{removed}  (−{pct:.0}%)"), color::ACCENT);
                 }
             });
             let share = if total > 0 { changed_blocks as f32 / total as f32 } else { 0.0 };
-            kpi(ui, icons::SWAP, "Blocs remplacés", |ui| {
+            kpi(ui, icons::SWAP, "Blocks replaced", |ui| {
                 ui.label(RichText::new(format_count(changed_blocks)).size(22.0).strong().color(color::TEXT_STRONG));
-                ui.label(RichText::new(format!("{:.1} % du total", share * 100.0)).color(color::TEXT_DIM));
+                ui.label(RichText::new(format!("{:.1}% of total", share * 100.0)).color(color::TEXT_DIM));
             });
-            kpi(ui, icons::WARNING_CIRCLE, "À vérifier", |ui| {
+            kpi(ui, icons::WARNING_CIRCLE, "To review", |ui| {
                 let c = if issues > 0 { color::WARNING } else { color::TEXT_DIM };
                 ui.label(RichText::new(issues.to_string()).size(22.0).strong().color(c));
-                ui.label(RichText::new("types sans remplaçant").color(color::TEXT_DIM));
+                ui.label(RichText::new("types without a stand-in").color(color::TEXT_DIM));
             });
 
             if wide {
                 ui.add_space(12.0);
-                ui.vertical(|ui| self.presets(ui));
+                ui.vertical(|ui| self.presets(ui, cx));
             }
         });
         if !wide {
             ui.add_space(8.0);
-            self.presets(ui);
+            self.presets(ui, cx);
         }
     }
 
-    fn presets(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("PRÉRÉGLAGES").size(11.5).color(color::TEXT_DIM).strong());
+    fn presets(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
+        ui.label(RichText::new("PRESETS").size(11.5).color(color::TEXT_DIM).strong());
         ui.horizontal(|ui| {
             for level in Preset::ALL {
                 if ui.button(level.label()).on_hover_text(level.description()).clicked() {
                     self.apply_preset(level);
                 }
             }
+            self.my_presets(ui, cx);
             let any = self.config != Config::default();
             if ui
-                .add_enabled(any, egui::Button::new(format!("{}  Tout réinitialiser", icons::ARROW_COUNTER_CLOCKWISE)))
-                .on_hover_text("Désactive toutes les règles et oublie les choix manuels")
+                .add_enabled(any, egui::Button::new(format!("{}  Reset all", icons::ARROW_COUNTER_CLOCKWISE)))
+                .on_hover_text("Turns off every rule and forgets manual choices")
                 .clicked()
             {
                 self.config = Config::default();
             }
             if self.colors.job.is_some() {
                 ui.spinner();
-                ui.label(RichText::new("Calcul des couleurs des textures…").color(color::TEXT_FAINT).size(12.0));
+                ui.label(RichText::new("Computing texture colors…").color(color::TEXT_FAINT).size(12.0));
             }
         });
+    }
+}
+
+impl ReplacePage {
+    /// Rules saved under a name, to reuse on other schematics.
+    fn my_presets(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
+        let saved = &mut cx.settings.replace_presets;
+        let label = format!("{}  My presets ({})", icons::FLOPPY_DISK, saved.len());
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(300.0);
+            if saved.is_empty() {
+                ui.label(
+                    RichText::new("Save the current rules to reapply them to another schematic.")
+                        .color(color::TEXT_FAINT)
+                        .size(12.0),
+                );
+            }
+            let mut remove = None;
+            for (i, (name, config)) in saved.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button(name).on_hover_text("Apply these rules").clicked() {
+                        self.config = config.clone();
+                        ui.close();
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(theme::icon(icons::TRASH, 13.0).color(color::ERROR)).frame(false))
+                            .on_hover_text("Delete this preset")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                saved.remove(i);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.preset_name).hint_text("Name…").desired_width(170.0));
+                let name = self.preset_name.trim().to_owned();
+                if ui
+                    .add_enabled(!name.is_empty(), egui::Button::new(format!("{}  Save", icons::PLUS)))
+                    .on_hover_text("Save the current rules (replaces a preset with the same name)")
+                    .clicked()
+                {
+                    match saved.iter_mut().find(|(n, _)| *n == name) {
+                        Some((_, c)) => *c = self.config.clone(),
+                        None => saved.push((name, self.config.clone())),
+                    }
+                    self.preset_name.clear();
+                }
+            });
+        })
+        .response
+        .on_hover_text("Save or reapply your own rules");
     }
 }
 

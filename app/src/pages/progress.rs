@@ -90,7 +90,17 @@ impl Default for ProgressTool {
 impl ProgressTool {
     #[cfg(test)]
     pub fn load_capture_for_test(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.dialog = Some(Job::spawn("test", ctx, move |_| Ok(Some(path))));
+        self.load_capture(ctx, path);
+    }
+
+    /// Load `path` as the survival capture (chosen in the dialog, or dropped
+    /// on the page).
+    pub fn load_capture(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.loading = Some(Job::spawn("Loading the capture", ctx, move |_| {
+            let lit = Litematic::read(&path).map_err(|e| format!("cannot read: {e}"))?;
+            let s = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
+            Ok((path, Arc::new(s)))
+        }));
     }
 
     #[cfg(test)]
@@ -144,11 +154,7 @@ impl ProgressTool {
         if let Some(r) = self.dialog.as_mut().and_then(Job::poll) {
             self.dialog = None;
             if let Ok(Some(path)) = r {
-                self.loading = Some(Job::spawn("Chargement de la capture", &cx.ctx, move |_| {
-                    let lit = Litematic::read(&path).map_err(|e| format!("lecture impossible : {e}"))?;
-                    let s = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
-                    Ok((path, Arc::new(s)))
-                }));
+                self.load_capture(&cx.ctx, path);
             }
         }
         if let Some(r) = self.loading.as_mut().and_then(Job::poll) {
@@ -168,7 +174,7 @@ impl ProgressTool {
                     self.transform = Some(c[0].transform);
                     self.candidates = c;
                 }
-                Ok(_) => cx.notify(Level::Error, "Impossible d'aligner la capture : aucun bloc en commun trouvé"),
+                Ok(_) => cx.notify(Level::Error, "Cannot align the capture: no blocks in common found"),
                 Err(e) => cx.notify(Level::Error, e),
             }
         }
@@ -186,7 +192,7 @@ impl ProgressTool {
             let running = self.compare_job.as_ref().is_some_and(|(k, _)| *k == key);
             if !up_to_date && !running && self.compare_job.is_none() {
                 let (base, capture, options) = (doc.structure().clone(), capture.clone(), self.options());
-                let job = Job::spawn("Comparaison", &cx.ctx, move |_| Ok(compare(&base, &capture, &t, &options)));
+                let job = Job::spawn("Comparison", &cx.ctx, move |_| Ok(compare(&base, &capture, &t, &options)));
                 self.compare_job = Some((key, job));
             }
         }
@@ -194,7 +200,7 @@ impl ProgressTool {
             let (remaining, _) = self.export_dialog.take().expect("polled above");
             if let Ok(Some(path)) = r {
                 let names: Vec<String> = doc.regions.iter().map(|r| r.name.clone()).collect();
-                self.export_write = Some(Job::spawn("Export du reste", &cx.ctx, move |_| {
+                self.export_write = Some(Job::spawn("Exporting what's left", &cx.ctx, move |_| {
                     crate::document::write_litematic(&remaining, &names, path, false)
                 }));
             }
@@ -202,7 +208,7 @@ impl ProgressTool {
         if let Some(r) = self.export_write.as_mut().and_then(Job::poll) {
             self.export_write = None;
             match r {
-                Ok(p) => cx.notify(Level::Success, format!("Reste à construire enregistré : {}", p.display())),
+                Ok(p) => cx.notify(Level::Success, format!("Left to build saved: {}", p.display())),
                 Err(e) => cx.notify(Level::Error, e),
             }
         }
@@ -214,7 +220,7 @@ impl ProgressTool {
         self.candidates.clear();
         self.transform = None;
         self.result = None;
-        self.align_job = Some(Job::spawn("Alignement de la capture", &cx.ctx, move |job| {
+        self.align_job = Some(Job::spawn("Aligning the capture", &cx.ctx, move |job| {
             Ok(find_alignment(&base, &capture, &options, job.cancel_flag()))
         }));
     }
@@ -224,8 +230,8 @@ impl ProgressTool {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.label(
                 RichText::new(
-                    "Compare la schematic complète avec une capture Litematica de ce qui est déjà construit en survie, \
-                     pour ne garder que ce qu'il reste à faire.",
+                    "Compares the full schematic with a Litematica capture of what is already built in survival, \
+                     to keep only what is left to do.",
                 )
                 .color(color::TEXT_DIM)
                 .size(12.5),
@@ -233,23 +239,23 @@ impl ProgressTool {
             ui.add_space(8.0);
 
             // 1. Capture
-            theme::section_title(ui, icons::FOLDER_OPEN, "1. Capture de la survie");
+            theme::section_title(ui, icons::FOLDER_OPEN, "1. Survival capture");
             theme::card(ui, |ui| {
                 match &self.capture {
                     Some((path, s)) => {
                         ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()).strong());
-                        ui.label(RichText::new(format!("{} blocs", format_count(s.block_count() as u64))).color(color::TEXT_DIM));
+                        ui.label(RichText::new(format!("{} blocks", format_count(s.block_count() as u64))).color(color::TEXT_DIM));
                     }
                     None => {
                         ui.label(
-                            RichText::new("Sauvegarde la zone en jeu avec Litematica (même avec du terrain autour), puis charge-la ici.")
+                            RichText::new("Save the area in game with Litematica (even with terrain around it), then load it here or drag and drop the file onto the window.")
                                 .color(color::TEXT_DIM)
                                 .size(12.5),
                         );
                     }
                 }
                 ui.horizontal(|ui| {
-                    let label = if self.capture.is_some() { "Changer…" } else { "Charger la capture…" };
+                    let label = if self.capture.is_some() { "Change…" } else { "Load the capture…" };
                     if ui.add_enabled(self.loading.is_none(), egui::Button::new(format!("{}  {label}", icons::FOLDER_OPEN))).clicked()
                         && self.dialog.is_none()
                     {
@@ -266,17 +272,17 @@ impl ProgressTool {
 
             // 2. Alignment
             ui.add_space(10.0);
-            theme::section_title(ui, icons::TARGET, "2. Alignement");
+            theme::section_title(ui, icons::TARGET, "2. Alignment");
             theme::card(ui, |ui| {
                 if self.align_job.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Recherche de la position de la capture…");
+                        ui.label("Looking for the capture's position…");
                     });
                     return;
                 }
                 if self.candidates.is_empty() {
-                    if ui.button(format!("{}  Relancer l'alignement automatique", icons::ARROWS_CLOCKWISE)).clicked() {
+                    if ui.button(format!("{}  Run automatic alignment again", icons::ARROWS_CLOCKWISE)).clicked() {
                         self.start_alignment(cx);
                     }
                     return;
@@ -286,89 +292,89 @@ impl ProgressTool {
 
             // 3. Result
             ui.add_space(10.0);
-            theme::section_title(ui, icons::FLAG_CHECKERED, "3. Avancement");
+            theme::section_title(ui, icons::FLAG_CHECKERED, "3. Progress");
             theme::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Comparer");
+                    ui.label("Compare");
                     egui::ComboBox::from_id_salt("compare-mode")
                         .selected_text(match self.mode {
-                            Mode::Volatile => "le bloc et son orientation",
-                            Mode::Exact => "l'état exact",
-                            Mode::BlockOnly => "le type de bloc seulement",
+                            Mode::Volatile => "the block and its orientation",
+                            Mode::Exact => "the exact state",
+                            Mode::BlockOnly => "the block type only",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.mode, Mode::Volatile, "le bloc et son orientation (recommandé)")
-                                .on_hover_text("Ignore ce que le jeu change tout seul : redstone alimentée, croissance, connexions…");
-                            ui.selectable_value(&mut self.mode, Mode::Exact, "l'état exact");
-                            ui.selectable_value(&mut self.mode, Mode::BlockOnly, "le type de bloc seulement");
+                            ui.selectable_value(&mut self.mode, Mode::Volatile, "the block and its orientation (recommended)")
+                                .on_hover_text("Ignores what the game changes on its own: powered redstone, growth, connections…");
+                            ui.selectable_value(&mut self.mode, Mode::Exact, "the exact state");
+                            ui.selectable_value(&mut self.mode, Mode::BlockOnly, "the block type only");
                         });
                 });
                 let Some((key, cmp)) = &self.result else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Comparaison…");
+                        ui.label("Comparing…");
                     });
                     return;
                 };
                 if Some(*key) != self.current_key(doc.revision) {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Mise à jour…").color(color::TEXT_DIM));
+                        ui.label(RichText::new("Updating…").color(color::TEXT_DIM));
                     });
                 }
                 let s = &cmp.stats;
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("{:.1} % construit", s.completion)).size(22.0).strong());
+                ui.label(RichText::new(format!("{:.1}% built", s.completion)).size(22.0).strong());
                 theme::meter(ui, s.completion / 100.0, color::ACCENT);
                 ui.add_space(4.0);
-                theme::kv(ui, "Déjà construits", format_count(s.built as u64));
-                theme::kv(ui, "Reste à construire", format_count(s.remaining as u64));
-                theme::kv(ui, "Blocs faux (à remplacer)", RichText::new(format_count(s.wrong as u64)).color(if s.wrong > 0 { color::ERROR } else { color::TEXT }));
-                theme::kv(ui, "Blocs en trop dans la capture", format_count(s.extra as u64));
+                theme::kv(ui, "Already built", format_count(s.built as u64));
+                theme::kv(ui, "Left to build", format_count(s.remaining as u64));
+                theme::kv(ui, "Wrong blocks (to replace)", RichText::new(format_count(s.wrong as u64)).color(if s.wrong > 0 { color::ERROR } else { color::TEXT }));
+                theme::kv(ui, "Extra blocks in the capture", format_count(s.extra as u64));
                 if s.outside_capture > 0 {
                     ui.label(
                         RichText::new(format!(
-                            "{} blocs restants sont hors de la zone capturée : ils sont peut-être déjà construits.",
+                            "{} remaining blocks are outside the captured area: they may already be built.",
                             format_count(s.outside_capture as u64)
                         ))
                         .color(color::WARNING)
                         .size(12.0),
                     );
                 }
-                ui.checkbox(&mut self.include_wrong, "Garder les blocs faux dans le reste à construire")
-                    .on_hover_text("Ils devront être cassés puis reposés correctement.");
+                ui.checkbox(&mut self.include_wrong, "Keep wrong blocks in what's left to build")
+                    .on_hover_text("They will have to be broken and placed again correctly.");
             });
 
             // 4. Actions, only on a comparison of the current inputs.
             let Some(cmp) = self.current(doc.revision).cloned() else { return };
             ui.add_space(12.0);
             ui.add_enabled_ui(!cx.busy, |ui| {
-                ui.toggle_value(&mut self.preview, format!("{}  Aperçu du reste à construire", icons::EYE));
+                ui.toggle_value(&mut self.preview, format!("{}  Preview what's left to build", icons::EYE));
             });
             if self.preview && cmp.wrong.len() > MAX_WRONG_BOXES {
-                ui.label(RichText::new(format!("Les {MAX_WRONG_BOXES} premiers blocs faux sont encadrés en rouge.")).color(color::TEXT_FAINT).size(12.0));
+                ui.label(RichText::new(format!("The first {MAX_WRONG_BOXES} wrong blocks are outlined in red.")).color(color::TEXT_FAINT).size(12.0));
             } else if self.preview && !cmp.wrong.is_empty() {
-                ui.label(RichText::new("Les blocs faux sont encadrés en rouge.").color(color::TEXT_FAINT).size(12.0));
+                ui.label(RichText::new("Wrong blocks are outlined in red.").color(color::TEXT_FAINT).size(12.0));
             }
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!cx.busy, |ui| {
-                    if theme::primary_button(ui, format!("{}  Garder seulement le reste", icons::CHECKS))
-                        .on_hover_text("Remplace la schematic par ce qu'il reste à construire (annulable). Tu peux ensuite la découper.")
+                    if theme::primary_button(ui, format!("{}  Keep only what's left", icons::CHECKS))
+                        .on_hover_text("Replaces the schematic with what is left to build (can be undone). You can then split it.")
                         .clicked()
                         && let Some(rest) = self.remaining(doc.structure(), doc.revision)
                     {
-                        let label = format!("Retiré les blocs déjà construits ({})", format_count(cmp.stats.built as u64));
+                        let label = format!("Removed already built blocks ({})", format_count(cmp.stats.built as u64));
                         cx.push(Action::Edit { label, structure: Arc::new(rest) });
                         self.preview = false;
                         self.shown = None;
                     }
                 });
-                if ui.add_enabled(self.export_dialog.is_none() && self.export_write.is_none(), egui::Button::new(format!("{}  Exporter le reste…", icons::FLOPPY_DISK))).clicked()
+                if ui.add_enabled(self.export_dialog.is_none() && self.export_write.is_none(), egui::Button::new(format!("{}  Export what's left…", icons::FLOPPY_DISK))).clicked()
                     && let Some(rest) = self.remaining(doc.structure(), doc.revision)
                 {
                     let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                    let dialog = dialogs::save_schematic(&cx.ctx, format!("{stem}_reste.litematic"));
+                    let dialog = dialogs::save_schematic(&cx.ctx, format!("{stem}_remaining.litematic"));
                     self.export_dialog = Some((Arc::new(rest), dialog));
                 }
             });
@@ -406,7 +412,7 @@ impl ProgressTool {
     }
 }
 
-const PREVIEW_LABEL: &str = "reste à construire";
+const PREVIEW_LABEL: &str = "left to build";
 
 /// Share of the capture's blocks that land on the same block in the base.
 fn share(c: &AlignmentCandidate) -> f32 {
@@ -426,19 +432,19 @@ fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform:
         candidates.iter().skip(1).filter(|c| share(c) >= share(best) * AMBIGUOUS).collect();
     let current = candidates.iter().find(|c| c.transform == *t);
     let (glyph, tone, verdict) = match current {
-        Some(c) if rivals.is_empty() && share(c) >= 0.3 => (icons::CHECK_CIRCLE, color::ACCENT, "Position trouvée"),
-        Some(_) if !rivals.is_empty() => (icons::WARNING, color::WARNING, "Position à confirmer"),
-        Some(_) => (icons::WARNING, color::WARNING, "Peu de blocs en commun"),
-        None => (icons::PENCIL_SIMPLE, color::INFO, "Position ajustée à la main"),
+        Some(c) if rivals.is_empty() && share(c) >= 0.3 => (icons::CHECK_CIRCLE, color::ACCENT, "Position found"),
+        Some(_) if !rivals.is_empty() => (icons::WARNING, color::WARNING, "Position to confirm"),
+        Some(_) => (icons::WARNING, color::WARNING, "Few blocks in common"),
+        None => (icons::PENCIL_SIMPLE, color::INFO, "Position adjusted by hand"),
     };
     ui.horizontal(|ui| {
         ui.label(theme::icon(glyph, 20.0).color(tone));
         ui.label(RichText::new(verdict).strong().size(15.0));
         if let Some(c) = current {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::badge(ui, format!("{:.0} % en commun", share(c) * 100.0), tone).on_hover_text(
-                    "Part des blocs de la capture qui tombent sur le même bloc dans la schematic. Moins de 100 % \
-                     est normal : la capture contient aussi le terrain autour et ce qui n'est pas encore fini.",
+                theme::badge(ui, format!("{:.0}% in common", share(c) * 100.0), tone).on_hover_text(
+                    "Share of the capture's blocks that land on the same block in the schematic. Under 100% \
+                     is normal: the capture also contains the terrain around it and what isn't finished yet.",
                 );
             });
         }
@@ -452,30 +458,30 @@ fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform:
             Rotation::R270 => "270°",
         };
         let mirror = match t.mirror {
-            Mirror::None => "sans miroir",
-            Mirror::X => "miroir X",
-            Mirror::Z => "miroir Z",
+            Mirror::None => "no mirror",
+            Mirror::X => "mirror X",
+            Mirror::Z => "mirror Z",
         };
         theme::chip(ui, icons::ARROWS_CLOCKWISE, &format!("rotation {rotation}"), false);
         theme::chip(ui, icons::FLIP_HORIZONTAL, mirror, false);
-        theme::chip(ui, icons::MAP_PIN, &format!("décalage {} {} {}", t.offset.x, t.offset.y, t.offset.z), false);
+        theme::chip(ui, icons::MAP_PIN, &format!("offset {} {} {}", t.offset.x, t.offset.y, t.offset.z), false);
     });
     if !rivals.is_empty() {
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Une autre position est presque aussi bonne (construction symétrique ?) : choisis la bonne.")
+            RichText::new("Another position is almost as good (symmetric build?): choose the right one.")
                 .color(color::WARNING)
                 .size(12.5),
         );
         for c in std::iter::once(best).chain(rivals.iter().copied()) {
-            let text = format!("{}  ·  {:.0} %", c.transform.describe(), share(c) * 100.0);
+            let text = format!("{}  ·  {:.0}%", c.transform.describe(), share(c) * 100.0);
             if ui.radio(*t == c.transform, text).clicked() {
                 *t = c.transform;
             }
         }
     }
     ui.add_space(4.0);
-    egui::CollapsingHeader::new(RichText::new("Ajuster").color(color::TEXT_DIM)).id_salt("align-adjust").show(
+    egui::CollapsingHeader::new(RichText::new("Adjust").color(color::TEXT_DIM)).id_salt("align-adjust").show(
         ui,
         |ui| {
             egui::Grid::new("align-grid").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
@@ -486,10 +492,10 @@ fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform:
                     &[(Rotation::R0, "0°"), (Rotation::R90, "90°"), (Rotation::R180, "180°"), (Rotation::R270, "270°")],
                 );
                 ui.end_row();
-                ui.label("Miroir");
-                theme::segmented(ui, &mut t.mirror, &[(Mirror::None, "aucun"), (Mirror::X, "X"), (Mirror::Z, "Z")]);
+                ui.label("Mirror");
+                theme::segmented(ui, &mut t.mirror, &[(Mirror::None, "none"), (Mirror::X, "X"), (Mirror::Z, "Z")]);
                 ui.end_row();
-                for (axis, label) in [(0, "Décalage X"), (1, "Décalage Y"), (2, "Décalage Z")] {
+                for (axis, label) in [(0, "Offset X"), (1, "Offset Y"), (2, "Offset Z")] {
                     ui.label(label);
                     ui.horizontal(|ui| {
                         if ui.small_button("−").clicked() {
@@ -504,9 +510,7 @@ fn alignment_ui(ui: &mut egui::Ui, candidates: &[AlignmentCandidate], transform:
                 }
             });
             if *t != best.transform
-                && ui
-                    .small_button(format!("{}  Revenir à la position trouvée", icons::ARROW_COUNTER_CLOCKWISE))
-                    .clicked()
+                && ui.small_button(format!("{}  Back to the position found", icons::ARROW_COUNTER_CLOCKWISE)).clicked()
             {
                 *t = best.transform;
             }

@@ -29,8 +29,8 @@ use crate::{dialogs, icons};
 #[derive(PartialEq)]
 enum ViewJob {
     Commit(String),
-    Undo,
-    Redo,
+    /// Steps back (negative) or forward in the history.
+    Jump(isize),
     Preview(String),
     Rebake,
 }
@@ -38,7 +38,7 @@ enum ViewJob {
 impl ViewJob {
     /// Changes the document's content: must not be replaced by another job.
     fn edits(&self) -> bool {
-        matches!(self, ViewJob::Commit(_) | ViewJob::Undo | ViewJob::Redo)
+        matches!(self, ViewJob::Commit(_) | ViewJob::Jump(_))
     }
 }
 
@@ -55,6 +55,19 @@ struct ExportTask {
     doc: u64,
     structure: Arc<Structure>,
     job: Job<PathBuf>,
+}
+
+/// New versions: the check at start-up, then the download.
+#[derive(Default)]
+struct Updater {
+    check: Option<Job<Option<crate::update::Release>>>,
+    available: Option<crate::update::Release>,
+    install: Option<Job<PathBuf>>,
+    /// Installed executable, waiting for a restart.
+    installed: Option<PathBuf>,
+    window: bool,
+    /// The check was asked for by the user: say when there is nothing new.
+    asked: bool,
 }
 
 /// A question that blocks until the user answers.
@@ -90,12 +103,13 @@ pub struct LitestudioApp {
     allow_close: bool,
     notifications: Notifications,
     locator: Option<Locator>,
+    updater: Updater,
 }
 
 impl LitestudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         theme::install(&cc.egui_ctx);
-        let gpu = cc.wgpu_render_state.clone().ok_or("le rendu wgpu n'est pas disponible")?;
+        let gpu = cc.wgpu_render_state.clone().ok_or("wgpu rendering is not available")?;
         viewport::install_renderer(&gpu);
         let settings: Settings =
             cc.storage.and_then(|s| eframe::get_value::<Settings>(s, Settings::KEY)).unwrap_or_default().sanitized();
@@ -126,7 +140,11 @@ impl LitestudioApp {
             allow_close: false,
             notifications: Notifications::default(),
             locator: None,
+            updater: Updater::default(),
         };
+        if app.settings.check_updates {
+            app.check_updates(&cc.egui_ctx, false);
+        }
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
         if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from).filter(|p| is_litematic(p) && p.is_file()) {
@@ -151,6 +169,118 @@ impl LitestudioApp {
         v.controller.sensitivity = 0.005 * self.settings.mouse_sensitivity;
     }
 
+    // ---------------------------------------------------------------- updates
+
+    fn check_updates(&mut self, ctx: &egui::Context, asked: bool) {
+        if self.updater.check.is_none() && self.updater.install.is_none() {
+            self.updater.asked = asked;
+            self.updater.check = Some(Job::spawn("Checking for updates", ctx, |_| crate::update::check()));
+        }
+    }
+
+    fn poll_updates(&mut self) {
+        let u = &mut self.updater;
+        if let Some(r) = u.check.as_mut().and_then(Job::poll) {
+            u.check = None;
+            match r {
+                Ok(Some(release)) => {
+                    self.notifications.push(Level::Info, format!("Survivatica {} is available", release.version));
+                    u.available = Some(release);
+                }
+                Ok(None) if u.asked => {
+                    self.notifications.push(Level::Success, "Survivatica is up to date");
+                }
+                Ok(None) => {}
+                // Offline at start-up is not worth a red toast.
+                Err(e) if u.asked => self.notifications.push(Level::Error, e),
+                Err(e) => log::info!("{e}"),
+            }
+        }
+        if let Some(r) = u.install.as_mut().and_then(Job::poll) {
+            u.install = None;
+            match r {
+                Ok(exe) => {
+                    u.installed = Some(exe);
+                    u.window = true;
+                }
+                Err(e) => self.notifications.push(Level::Error, e),
+            }
+        }
+    }
+
+    fn update_window(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.updater.available.clone() else { return };
+        if !self.updater.window {
+            return;
+        }
+        let mut open = true;
+        let mut restart = None;
+        egui::Window::new(format!("{}  Update", icons::DOWNLOAD_SIMPLE))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Survivatica {} is available", release.version)).strong().size(16.0),
+                );
+                ui.label(
+                    RichText::new(format!("You are using version {}.", crate::update::CURRENT)).color(color::TEXT_DIM),
+                );
+                if !release.page.is_empty() {
+                    ui.hyperlink_to("See what's new", &release.page);
+                }
+                ui.add_space(8.0);
+                let u = &mut self.updater;
+                if let Some(exe) = &u.installed {
+                    ui.label(
+                        RichText::new(format!("{}  Installed: restart to use it.", icons::CHECK_CIRCLE))
+                            .color(color::ACCENT),
+                    );
+                    let dirty = self.doc.as_ref().is_some_and(Document::is_dirty);
+                    ui.add_enabled_ui(!dirty, |ui| {
+                        if theme::primary_button(ui, format!("{}  Restart now", icons::ARROWS_CLOCKWISE))
+                            .on_disabled_hover_text("Export your changes first (Ctrl+S)")
+                            .clicked()
+                        {
+                            restart = Some(exe.clone());
+                        }
+                    });
+                } else if let Some(job) = &u.install {
+                    ui.add(egui::ProgressBar::new(job.progress()).show_percentage().animate(true));
+                    if ui.button("Cancel").clicked() {
+                        job.cancel();
+                    }
+                } else {
+                    let dev = cfg!(debug_assertions);
+                    ui.add_enabled_ui(!dev, |ui| {
+                        if theme::primary_button(ui, format!("{}  Download and install", icons::DOWNLOAD_SIMPLE))
+                            .on_hover_text("Replaces this executable with the new version (the old one is removed at the next start-up)")
+                            .on_disabled_hover_text("Not from a development build: use git pull")
+                            .clicked()
+                        {
+                            let r = release.clone();
+                            u.install = Some(Job::spawn("Update", ctx, move |job| {
+                                crate::update::install(&r, job.cancel_flag(), &|p| job.set_progress(p))
+                            }));
+                        }
+                    });
+                }
+            });
+        if !open {
+            self.updater.window = false;
+        }
+        if let Some(exe) = restart {
+            match crate::update::restart(&exe) {
+                Ok(()) => {
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => self.notifications.push(Level::Error, format!("couldn't restart: {e}")),
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- files
 
     /// Unsaved changes, or an edit still being applied.
@@ -172,7 +302,7 @@ impl LitestudioApp {
             job.cancel();
         }
         let (packs, generation) = self.bake_source();
-        self.loading = Some(Job::spawn(format!("Chargement de {}", file_name(&path)), ctx, move |job| {
+        self.loading = Some(Job::spawn(format!("Loading {}", file_name(&path)), ctx, move |job| {
             Document::load(&path, packs.as_deref(), generation, job)
         }));
     }
@@ -182,16 +312,17 @@ impl LitestudioApp {
         // An edit being applied is never replaced: it would be lost.
         if self.view_job.as_ref().is_some_and(|t| t.kind.edits()) {
             if kind.edits() {
-                self.notifications.push(Level::Info, "Une modification est en cours : réessaie dans un instant");
+                self.notifications.push(Level::Info, "A change is in progress: try again in a moment");
             }
             return;
         }
         let (packs, generation) = self.bake_source();
         let label = match &kind {
             ViewJob::Commit(l) | ViewJob::Preview(l) => l.clone(),
-            ViewJob::Undo => "Annulation".into(),
-            ViewJob::Redo => "Rétablissement".into(),
-            ViewJob::Rebake => "Application des textures".into(),
+            ViewJob::Jump(-1) => "Undoing".into(),
+            ViewJob::Jump(1) => "Redoing".into(),
+            ViewJob::Jump(_) => "Going back in history".into(),
+            ViewJob::Rebake => "Applying textures".into(),
         };
         let job = Job::spawn(label, ctx, move |_| DocView::build(structure, packs.as_deref(), generation));
         self.view_job = Some(ViewTask { kind, doc, job });
@@ -212,6 +343,7 @@ impl LitestudioApp {
     // ---------------------------------------------------------------- polling
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
+        self.poll_updates();
         if let Some(result) = self.open_dialog.as_mut().and_then(Job::poll) {
             self.open_dialog = None;
             if let Ok(Some(path)) = result {
@@ -234,8 +366,7 @@ impl LitestudioApp {
                             doc.commit(label.clone(), view);
                             self.notifications.push(Level::Success, label);
                         }
-                        ViewJob::Undo => doc.finish_undo(view),
-                        ViewJob::Redo => doc.finish_redo(view),
+                        ViewJob::Jump(steps) => doc.finish_jump(steps, view),
                         ViewJob::Preview(label) => doc.preview = Some(Preview { label, view }),
                         ViewJob::Rebake => {
                             doc.view = view;
@@ -264,7 +395,7 @@ impl LitestudioApp {
                         doc.mark_saved(path.clone(), structure);
                     }
                     self.settings.push_recent(path.clone());
-                    self.notifications.push(Level::Success, format!("Enregistré : {}", path.display()));
+                    self.notifications.push(Level::Success, format!("Saved: {}", path.display()));
                     // The question that asked for this export can go on.
                     match self.confirm.take() {
                         Some(Confirm::Quit) => {
@@ -282,10 +413,10 @@ impl LitestudioApp {
             match event {
                 resources::Event::Loaded => {
                     self.settings.resource_sources = self.resources.sources.clone();
-                    self.notifications.push(Level::Success, format!("Textures : {}", self.resources.describe()));
+                    self.notifications.push(Level::Success, format!("Textures: {}", self.resources.describe()));
                 }
                 resources::Event::Downloaded(jar) => {
-                    self.notifications.push(Level::Success, format!("Minecraft téléchargé : {}", jar.display()));
+                    self.notifications.push(Level::Success, format!("Minecraft downloaded: {}", jar.display()));
                 }
                 resources::Event::Failed(e) => self.notifications.push(Level::Error, e),
             }
@@ -319,7 +450,7 @@ impl LitestudioApp {
         self.notifications.push(
             Level::Success,
             format!(
-                "{} : {} blocs chargés en {:.0?}",
+                "{}: {} blocks loaded in {:.0?}",
                 doc.file_name(),
                 theme::format_count(doc.structure().block_count() as u64),
                 doc.load_time
@@ -350,18 +481,18 @@ impl LitestudioApp {
                 }
                 Action::Notify(level, text) => self.notifications.push(level, text),
                 Action::Edit { label, structure } => self.start_view_job(ctx, ViewJob::Commit(label), structure),
-                Action::Undo => {
-                    if self.view_job.is_none()
-                        && let Some(s) = self.doc.as_ref().and_then(Document::undo_target)
+                Action::Undo | Action::Redo | Action::Jump(_) => {
+                    let steps = match action {
+                        Action::Undo => -1,
+                        Action::Redo => 1,
+                        Action::Jump(n) => n,
+                        _ => unreachable!(),
+                    };
+                    if steps != 0
+                        && self.view_job.is_none()
+                        && let Some(s) = self.doc.as_ref().and_then(|d| d.jump_target(steps))
                     {
-                        self.start_view_job(ctx, ViewJob::Undo, s);
-                    }
-                }
-                Action::Redo => {
-                    if self.view_job.is_none()
-                        && let Some(s) = self.doc.as_ref().and_then(Document::redo_target)
-                    {
-                        self.start_view_job(ctx, ViewJob::Redo, s);
+                        self.start_view_job(ctx, ViewJob::Jump(steps), s);
                     }
                 }
                 Action::Preview(Some((label, structure))) => {
@@ -382,7 +513,7 @@ impl LitestudioApp {
                     {
                         let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                         let name = if doc.is_dirty() {
-                            format!("{stem}_modifié.litematic")
+                            format!("{stem}_edited.litematic")
                         } else {
                             format!("{stem}.litematic")
                         };
@@ -401,7 +532,7 @@ impl LitestudioApp {
                         if self.filters != ViewFilters::default() {
                             self.filters = ViewFilters::default();
                             self.notifications
-                                .push(Level::Info, "Filtres de vue retirés pour montrer tous les blocs cherchés");
+                                .push(Level::Info, "View filters removed to show all the blocks searched for");
                         }
                         let structure = doc.structure().clone();
                         self.locator = Some(Locator::new(ctx, request, structure, doc.revision));
@@ -422,7 +553,12 @@ impl LitestudioApp {
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if let Some(path) = dropped.into_iter().find(|p| is_litematic(p)) {
-            self.request_open(ctx, path);
+            // On the progress page, a dropped file is the survival capture.
+            if self.page == Page::Progress && self.doc.is_some() {
+                self.progress.load_capture(ctx, path);
+            } else {
+                self.request_open(ctx, path);
+            }
         }
     }
 
@@ -432,6 +568,8 @@ impl LitestudioApp {
         let cmd_shift = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
         // In a text field, Ctrl+Z / Ctrl+Y undo the text, not the document.
         let typing = ctx.egui_wants_keyboard_input();
+        let has_doc = self.doc.is_some();
+        let mut search = false;
         ctx.input_mut(|i| {
             if i.consume_shortcut(&cmd(Key::O)) {
                 actions.push(Action::OpenDialog);
@@ -451,7 +589,20 @@ impl LitestudioApp {
             if i.consume_key(Modifiers::NONE, Key::F1) {
                 self.show_help = !self.show_help;
             }
+            if i.consume_shortcut(&cmd(Key::F)) {
+                search = true;
+            }
+            // Ctrl+1…6: the pages, in the rail's order.
+            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+            for (key, page) in keys.into_iter().zip(Page::ALL) {
+                if i.consume_shortcut(&cmd(key)) && (page == Page::Home || has_doc) {
+                    actions.push(Action::Navigate(page));
+                }
+            }
         });
+        if search {
+            ctx.memory_mut(|m| m.request_focus(crate::pages::search_id()));
+        }
         if ctx.egui_wants_keyboard_input() || self.doc.is_none() || matches!(self.page, Page::Home | Page::Replace) {
             return;
         }
@@ -497,7 +648,7 @@ impl LitestudioApp {
         let id = block.id().to_owned();
         let shown = self.filters.toggle_block_type(&id);
         let name = crate::pages::short_id(&id);
-        let text = if shown { format!("Filtre : {name} ajouté") } else { format!("Filtre : {name} retiré") };
+        let text = if shown { format!("Filter: {name} added") } else { format!("Filter: {name} removed") };
         self.notifications.push(Level::Info, text);
     }
 
@@ -510,7 +661,7 @@ impl LitestudioApp {
                 .on_hover_text(crate::branding::NAME);
             ui.add_space(14.0);
             let has_doc = self.doc.is_some();
-            for page in [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split] {
+            for page in Page::ALL {
                 let glyph = page.icon();
                 let enabled = page == Page::Home || has_doc;
                 let selected = self.page == page && enabled;
@@ -518,7 +669,7 @@ impl LitestudioApp {
                     .add_enabled_ui(enabled, |ui| nav_button(ui, glyph, selected))
                     .inner
                     .on_hover_text(page.title())
-                    .on_disabled_hover_text(format!("{} : ouvre d'abord une schematic", page.title()));
+                    .on_disabled_hover_text(format!("{}: open a schematic first", page.title()));
                 if r.clicked() {
                     actions.push(Action::Navigate(page));
                 }
@@ -527,11 +678,11 @@ impl LitestudioApp {
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(10.0);
-            if nav_button(ui, icons::KEYBOARD, self.show_help).on_hover_text("Raccourcis clavier (F1)").clicked() {
+            if nav_button(ui, icons::KEYBOARD, self.show_help).on_hover_text("Keyboard shortcuts (F1)").clicked() {
                 self.show_help = !self.show_help;
             }
             ui.add_space(4.0);
-            if nav_button(ui, icons::GEAR, self.settings_window.open).on_hover_text("Paramètres (Ctrl+,)").clicked() {
+            if nav_button(ui, icons::GEAR, self.settings_window.open).on_hover_text("Settings (Ctrl+,)").clicked() {
                 actions.push(Action::OpenSettings);
             }
         });
@@ -544,11 +695,26 @@ impl LitestudioApp {
                 Some(doc) => {
                     ui.label(RichText::new(doc.title()).strong().size(15.0));
                     if doc.is_dirty() {
-                        ui.label(RichText::new("●").color(color::WARNING)).on_hover_text("Modifications non exportées");
+                        ui.label(RichText::new("●").color(color::WARNING)).on_hover_text("Unexported changes");
                     }
                     ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
+                    // What the edits changed since the file was opened.
+                    let delta = doc.structure().block_count() as i64 - doc.opened_blocks as i64;
+                    if delta != 0 {
+                        let sign = if delta < 0 { "−" } else { "+" };
+                        theme::badge(
+                            ui,
+                            format!("{sign}{} blocks", theme::format_count(delta.unsigned_abs())),
+                            if delta < 0 { color::ACCENT } else { color::WARNING },
+                        )
+                        .on_hover_text(format!(
+                            "Since opening: {} → {} blocks",
+                            theme::format_count(doc.opened_blocks as u64),
+                            theme::format_count(doc.structure().block_count() as u64)
+                        ));
+                    }
                     if let Some(p) = &doc.preview {
-                        theme::chip(ui, icons::EYE, &format!("Aperçu : {}", p.label), false);
+                        theme::chip(ui, icons::EYE, &format!("Preview: {}", p.label), false);
                     }
                 }
                 None => {
@@ -556,9 +722,20 @@ impl LitestudioApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(r) = &self.updater.available {
+                    let text =
+                        RichText::new(format!("{}  Version {}", icons::DOWNLOAD_SIMPLE, r.version)).color(color::BG);
+                    if ui
+                        .add(egui::Button::new(text).fill(color::ACCENT))
+                        .on_hover_text("A new version of Survivatica is available")
+                        .clicked()
+                    {
+                        self.updater.window = true;
+                    }
+                }
                 if ui
-                    .button(format!("{}  Ouvrir", icons::FOLDER_OPEN))
-                    .on_hover_text("Ouvrir un .litematic (Ctrl+O)")
+                    .button(format!("{}  Open", icons::FOLDER_OPEN))
+                    .on_hover_text("Open a .litematic (Ctrl+O)")
                     .clicked()
                 {
                     actions.push(Action::OpenDialog);
@@ -566,8 +743,8 @@ impl LitestudioApp {
                 let doc = self.doc.as_ref();
                 ui.add_enabled_ui(doc.is_some() && self.export_write.is_none(), |ui| {
                     if ui
-                        .button(format!("{}  Exporter", icons::FLOPPY_DISK))
-                        .on_hover_text("Enregistrer la schematic (avec les modifications) dans un .litematic (Ctrl+S)")
+                        .button(format!("{}  Export", icons::FLOPPY_DISK))
+                        .on_hover_text("Save the schematic (with your changes) to a .litematic (Ctrl+S)")
                         .clicked()
                     {
                         actions.push(Action::ExportDialog);
@@ -577,18 +754,21 @@ impl LitestudioApp {
                 let busy = self.view_job.is_some();
                 let redo = doc.and_then(Document::redo_label);
                 ui.add_enabled_ui(redo.is_some() && !busy, |ui| {
-                    let tip = redo.map_or("Rien à rétablir".to_owned(), |l| format!("Rétablir : {l} (Ctrl+Maj+Z)"));
+                    let tip = redo.map_or("Nothing to redo".to_owned(), |l| format!("Redo: {l} (Ctrl+Shift+Z)"));
                     if theme::tool_button(ui, icons::ARROW_U_UP_RIGHT, false, &tip).clicked() {
                         actions.push(Action::Redo);
                     }
                 });
                 let undo = doc.and_then(Document::undo_label);
                 ui.add_enabled_ui(undo.is_some() && !busy, |ui| {
-                    let tip = undo.map_or("Rien à annuler".to_owned(), |l| format!("Annuler : {l} (Ctrl+Z)"));
+                    let tip = undo.map_or("Nothing to undo".to_owned(), |l| format!("Undo: {l} (Ctrl+Z)"));
                     if theme::tool_button(ui, icons::ARROW_U_UP_LEFT, false, &tip).clicked() {
                         actions.push(Action::Undo);
                     }
                 });
+                if let Some(doc) = doc {
+                    history_menu(ui, doc, !busy, actions);
+                }
                 ui.add_space(8.0);
                 // Background work, most important first.
                 let task = self
@@ -596,9 +776,9 @@ impl LitestudioApp {
                     .as_ref()
                     .map(|j| (j.label.clone(), j.progress()))
                     .or_else(|| self.view_job.as_ref().map(|t| (t.job.label.clone(), -1.0)))
-                    .or_else(|| self.split.progress().map(|p| ("Découpage".to_owned(), p)))
+                    .or_else(|| self.split.progress().map(|p| ("Splitting".to_owned(), p)))
                     .or_else(|| self.resources.busy_label().map(|(l, p)| (l.to_owned(), p)))
-                    .or_else(|| self.viewport.streaming_progress().map(|p| ("Construction des meshes".to_owned(), p)));
+                    .or_else(|| self.viewport.streaming_progress().map(|p| ("Building meshes".to_owned(), p)));
                 if let Some((label, p)) = task {
                     if p >= 0.0 {
                         ui.add(egui::ProgressBar::new(p).desired_width(120.0).show_percentage());
@@ -629,14 +809,14 @@ impl LitestudioApp {
                     );
                 }
                 (Some(_), _) => {
-                    ui.label(RichText::new("Survole un bloc pour l'identifier").color(color::TEXT_FAINT).size(12.5));
+                    ui.label(RichText::new("Hover a block to identify it").color(color::TEXT_FAINT).size(12.5));
                 }
                 _ => {}
             }
             ui.separator();
             // Active filters, removable.
             if let Some(y) = self.filters.layer
-                && theme::chip(ui, icons::STACK, &format!("Couches ≤ Y {y}"), true)
+                && theme::chip(ui, icons::STACK, &format!("Layers ≤ Y {y}"), true)
             {
                 self.filters.layer = None;
             }
@@ -659,10 +839,7 @@ impl LitestudioApp {
                 self.filters.blocks.remove(i);
             }
             if self.filters.regions.len() + self.filters.blocks.len() > 1
-                && ui
-                    .small_button("Tout effacer")
-                    .on_hover_text("Retirer tous les filtres de blocs et de régions")
-                    .clicked()
+                && ui.small_button("Clear all").on_hover_text("Remove all block and region filters").clicked()
             {
                 self.filters.regions.clear();
                 self.filters.blocks.clear();
@@ -679,10 +856,10 @@ impl LitestudioApp {
                     _ => (icons::PALETTE, color::TEXT_FAINT),
                 };
                 let text =
-                    if self.settings.flat_colours { "Couleurs unies".to_owned() } else { self.resources.describe() };
+                    if self.settings.flat_colours { "Flat colors".to_owned() } else { self.resources.describe() };
                 let r = ui
                     .add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).color(c).size(12.0)).frame(false));
-                if r.on_hover_text("Textures Minecraft : cliquer pour les paramètres").clicked() {
+                if r.on_hover_text("Minecraft textures: click for settings").clicked() {
                     self.settings_window.open = true;
                 }
             });
@@ -701,24 +878,26 @@ impl LitestudioApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let mode = self.viewport.controller.mode;
-                        let orbit = "Orbite (V) : clic gauche pour tourner, clic droit pour se déplacer, molette pour zoomer";
-                        if theme::tool_button(ui, icons::GLOBE_HEMISPHERE_WEST, mode == NavMode::Orbit, orbit).clicked() {
+                        let orbit = "Orbit (V): left click to rotate, right click to pan, wheel to zoom";
+                        if theme::tool_button(ui, icons::GLOBE_HEMISPHERE_WEST, mode == NavMode::Orbit, orbit).clicked()
+                        {
                             self.viewport.controller.set_mode(NavMode::Orbit);
                         }
-                        let fly = "Vol libre (V) : ZQSD ou WASD, Espace / Maj pour monter et descendre, glisser pour regarder, Ctrl pour accélérer";
+                        let fly =
+                            "Fly (V): WASD or ZQSD, Space / Shift to go up and down, drag to look, Ctrl to speed up";
                         if theme::tool_button(ui, icons::AIRPLANE_TILT, mode == NavMode::Fly, fly).clicked() {
                             self.viewport.controller.set_mode(NavMode::Fly);
                         }
                         ui.separator();
-                        if theme::tool_button(ui, icons::CROSSHAIR, false, "Recadrer (F)").clicked() {
+                        if theme::tool_button(ui, icons::CROSSHAIR, false, "Frame (F)").clicked() {
                             self.viewport.frame_all();
                         }
                         ui.menu_button(theme::icon(icons::CAMERA, 17.0), |ui| {
                             for (label, key, preset) in [
-                                ("Isométrique", "1", ViewPreset::Iso),
-                                ("Dessus", "2", ViewPreset::Top),
-                                ("Face", "3", ViewPreset::Front),
-                                ("Côté", "4", ViewPreset::Side),
+                                ("Isometric", "1", ViewPreset::Iso),
+                                ("Top", "2", ViewPreset::Top),
+                                ("Front", "3", ViewPreset::Front),
+                                ("Side", "4", ViewPreset::Side),
                             ] {
                                 if ui.add(egui::Button::new(label).shortcut_text(key)).clicked() {
                                     self.viewport.preset(preset);
@@ -727,10 +906,10 @@ impl LitestudioApp {
                             }
                         })
                         .response
-                        .on_hover_text("Points de vue");
+                        .on_hover_text("Viewpoints");
                         ui.separator();
                         let layered = self.filters.layer.is_some();
-                        if theme::tool_button(ui, icons::STACK, layered, "Vue par couche (Page préc. / Page suiv.)").clicked() {
+                        if theme::tool_button(ui, icons::STACK, layered, "Layer view (Page Up / Page Down)").clicked() {
                             if layered {
                                 self.filters.layer = None;
                             } else if let Some(b) = bounds {
@@ -753,24 +932,27 @@ impl LitestudioApp {
 
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
-        egui::Window::new("Raccourcis clavier").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(24.0, 6.0)).striped(true).show(ui, |ui| {
                 for (keys, what) in [
-                    ("Ctrl+O", "Ouvrir une schematic"),
-                    ("Ctrl+S", "Exporter la schematic"),
-                    ("Ctrl+Z / Ctrl+Maj+Z", "Annuler / rétablir"),
-                    ("Ctrl+,", "Paramètres"),
-                    ("V", "Orbite ↔ vol libre"),
-                    ("F", "Recadrer sur la construction"),
-                    ("Clic molette / I", "Ajouter le bloc survolé aux blocs visibles (ou l'en retirer)"),
-                    ("Échap", "Annuler le choix d'un bloc dans la vue 3D"),
-                    ("1 2 3 4", "Vue isométrique, dessus, face, côté"),
-                    ("Page préc. / suiv.", "Vue par couche : monter / descendre"),
-                    ("ZQSD / WASD", "Vol libre : se déplacer"),
-                    ("Espace / Maj", "Vol libre : monter / descendre"),
-                    ("Ctrl", "Vol libre : accélérer"),
-                    ("Molette", "Zoom (orbite) ou vitesse (vol libre)"),
-                    ("F1", "Cette aide"),
+                    ("Ctrl+O", "Open a schematic"),
+                    ("Ctrl+S", "Export the schematic"),
+                    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
+                    ("Ctrl+,", "Settings"),
+                    ("V", "Orbit ↔ fly"),
+                    ("F", "Frame the build"),
+                    ("Double click (orbit)", "Rotate around the clicked block"),
+                    ("Ctrl+F", "Search the page"),
+                    ("Ctrl+1 … 6", "Home, Inspector, Clean up, Replace, Progress, Split"),
+                    ("Middle click / I", "Add the hovered block to the visible blocks (or remove it)"),
+                    ("Esc", "Cancel picking a block in the 3D view"),
+                    ("1 2 3 4", "Isometric, top, front, side view"),
+                    ("Page Up / Page Down", "Layer view: up / down"),
+                    ("WASD / ZQSD", "Fly: move"),
+                    ("Space / Shift", "Fly: up / down"),
+                    ("Ctrl", "Fly: speed up"),
+                    ("Mouse wheel", "Zoom (orbit) or speed (fly)"),
+                    ("F1", "This help"),
                 ] {
                     ui.label(RichText::new(keys).monospace().color(color::ACCENT));
                     ui.label(what);
@@ -789,15 +971,14 @@ impl LitestudioApp {
             ui.set_max_width(440.0);
             ui.horizontal(|ui| {
                 ui.label(theme::icon(icons::WARNING, 22.0).color(color::WARNING));
-                ui.heading("Modifications non exportées");
+                ui.heading("Unexported changes");
             });
-            ui.label("Les modifications de cette schematic n'ont pas encore été enregistrées dans un fichier.");
+            ui.label("The changes to this schematic haven't been saved to a file yet.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                export = theme::primary_button(ui, format!("{}  Exporter…", icons::FLOPPY_DISK)).clicked();
-                discard =
-                    ui.button(if quitting { "Quitter sans exporter" } else { "Ignorer les modifications" }).clicked();
-                cancel = ui.button("Annuler").clicked();
+                export = theme::primary_button(ui, format!("{}  Export…", icons::FLOPPY_DISK)).clicked();
+                discard = ui.button(if quitting { "Quit without exporting" } else { "Discard changes" }).clicked();
+                cancel = ui.button("Cancel").clicked();
             });
         });
         if export {
@@ -950,6 +1131,10 @@ impl eframe::App for LitestudioApp {
             }
         }
         self.help_window(&ctx);
+        if self.settings_window.take_check_updates() {
+            self.check_updates(&ctx, true);
+        }
+        self.update_window(&ctx);
         self.confirm_window(&ctx, &mut actions);
         self.apply(&ctx, actions);
         self.notifications.show(&ctx);
@@ -958,6 +1143,55 @@ impl eframe::App for LitestudioApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, Settings::KEY, &self.settings);
     }
+}
+
+/// Button listing what was done to the document, oldest first, with the
+/// undone steps that Ctrl+Y would bring back.
+fn history_menu(ui: &mut egui::Ui, doc: &Document, enabled: bool, actions: &mut Vec<Action>) {
+    let done: Vec<&str> = doc.history().collect();
+    let undone: Vec<&str> = doc.redo_history().collect();
+    let tip = format!("History: {} change{}", done.len(), if done.len() > 1 { "s" } else { "" });
+    ui.menu_button(theme::icon(icons::CLOCK_COUNTER_CLOCKWISE, 17.0), |ui| {
+        ui.set_min_width(340.0);
+        ui.label(RichText::new("History").strong());
+        ui.label(RichText::new("Click a line to go back to that state.").size(11.5).color(color::TEXT_FAINT));
+        ui.add_space(4.0);
+        // One line per state; `steps` from the current one (0: current).
+        let mut row = |ui: &mut egui::Ui, glyph: &str, text: &str, tone: egui::Color32, steps: isize| {
+            let current = steps == 0;
+            let text = RichText::new(text).size(13.0).color(tone);
+            let label = format!("{glyph}  ");
+            let b = egui::Button::new(
+                RichText::new(label).color(tone).family(egui::FontFamily::Name(theme::ICON_FAMILY.into())),
+            )
+            .right_text(if current { text.strong() } else { text })
+            .frame(current)
+            .min_size(egui::vec2(ui.available_width(), 22.0));
+            if ui.add_enabled(enabled && !current, b).clicked() {
+                actions.push(Action::Jump(steps));
+                ui.close();
+            }
+        };
+        let n = done.len() as isize;
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            row(ui, icons::FOLDER_OPEN, &format!("Opened {}", doc.file_name()), color::TEXT_DIM, -n);
+            for (i, label) in done.iter().enumerate() {
+                row(ui, icons::CHECK, label, color::TEXT, i as isize + 1 - n);
+            }
+            if !undone.is_empty() {
+                ui.separator();
+                ui.label(RichText::new("Undone (Ctrl+Y to redo)").size(11.5).color(color::TEXT_FAINT));
+                for (j, label) in undone.iter().enumerate() {
+                    row(ui, icons::ARROW_U_UP_LEFT, label, color::TEXT_FAINT, j as isize + 1);
+                }
+            }
+        });
+        if done.is_empty() && undone.is_empty() {
+            ui.label(RichText::new("No changes yet.").color(color::TEXT_FAINT).size(12.5));
+        }
+    })
+    .response
+    .on_hover_text(tip);
 }
 
 /// Floating banner at the bottom of the 3D view while a preview replaces the document.
@@ -975,15 +1209,14 @@ fn preview_banner(ctx: &egui::Context, rect: egui::Rect, label: &str, actions: &
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(theme::icon(icons::EYE, 16.0).color(color::INFO));
-                        ui.label(RichText::new(format!("Aperçu : {label}")).strong());
-                        ui.label(RichText::new("rien n'est encore modifié").color(color::TEXT_DIM).size(12.0));
-                        if label == REPLACE_PREVIEW
-                            && ui.button(format!("{}  Retour au remplacement", icons::SWAP)).clicked()
+                        ui.label(RichText::new(format!("Preview: {label}")).strong());
+                        ui.label(RichText::new("nothing changed yet").color(color::TEXT_DIM).size(12.0));
+                        if label == REPLACE_PREVIEW && ui.button(format!("{}  Back to Replace", icons::SWAP)).clicked()
                         {
                             actions.push(Action::Preview(None));
                             actions.push(Action::Navigate(Page::Replace));
                         }
-                        if ui.button(format!("{}  Fermer l'aperçu", icons::X)).clicked() {
+                        if ui.button(format!("{}  Close preview", icons::X)).clicked() {
                             actions.push(Action::Preview(None));
                         }
                     });

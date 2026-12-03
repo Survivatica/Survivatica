@@ -38,7 +38,7 @@ fn block_line(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 block_icon(ui, cx, colors, id, 20.0);
-                let name = if id == AIR { "Rien (supprimer les blocs)" } else { short(id) };
+                let name = if id == AIR { "Nothing (delete the blocks)" } else { short(id) };
                 ui.label(RichText::new(name).color(if selected { color::TEXT_STRONG } else { color::TEXT }));
                 ui.with_layout(Layout::right_to_left(Align::Center), extra);
             });
@@ -73,16 +73,16 @@ impl Picker {
         let modal = egui::Modal::new(egui::Id::unique("replace-picker")).show(ctx, |ui| {
             ui.set_width(780.0);
             let title = match (self.fixed, self.sources.iter().next()) {
-                (true, Some(s)) if self.sources.len() == 1 => format!("Remplacer {}", short(s)),
-                (true, _) => format!("Remplacer {} types de blocs", self.sources.len()),
-                _ => "Nouveau remplacement".to_owned(),
+                (true, Some(s)) if self.sources.len() == 1 => format!("Replace {}", short(s)),
+                (true, _) => format!("Replace {} block types", self.sources.len()),
+                _ => "New replacement".to_owned(),
             };
             ui.horizontal(|ui| {
                 ui.label(theme::icon(icons::SWAP, 20.0).color(color::ACCENT));
                 ui.label(RichText::new(title).size(17.0).strong().color(color::TEXT_STRONG));
             });
             ui.label(
-                RichText::new("L'orientation, les propriétés compatibles et les données des blocs sont conservées.")
+                RichText::new("Orientation, compatible properties and block data are kept.")
                     .color(color::TEXT_DIM)
                     .size(12.5),
             );
@@ -91,10 +91,10 @@ impl Picker {
             ui.columns(if self.fixed { 1 } else { 2 }, |cols| {
                 if !self.fixed {
                     let ui = &mut cols[0];
-                    ui.label(RichText::new("1. Blocs à remplacer").strong());
+                    ui.label(RichText::new("1. Blocks to replace").strong());
                     ui.add(
                         egui::TextEdit::singleline(&mut self.source_search)
-                            .hint_text(format!("{}  Chercher dans la schematic…", icons::MAGNIFYING_GLASS))
+                            .hint_text(format!("{}  Search the schematic…", icons::MAGNIFYING_GLASS))
                             .desired_width(f32::INFINITY),
                     );
                     let needle = self.source_search.to_lowercase();
@@ -118,10 +118,10 @@ impl Picker {
                     );
                 }
                 let ui = cols.last_mut().expect("at least one column");
-                ui.label(RichText::new(if self.fixed { "Remplacer par" } else { "2. Remplacer par" }).strong());
+                ui.label(RichText::new(if self.fixed { "Replace with" } else { "2. Replace with" }).strong());
                 ui.add(
                     egui::TextEdit::singleline(&mut self.target_search)
-                        .hint_text(format!("{}  Chercher un bloc Minecraft…", icons::MAGNIFYING_GLASS))
+                        .hint_text(format!("{}  Search for a Minecraft block…", icons::MAGNIFYING_GLASS))
                         .desired_width(f32::INFINITY),
                 );
                 let needle = self.target_search.to_lowercase();
@@ -141,14 +141,14 @@ impl Picker {
                                 .collect();
                             if !sugg.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("Ressemblants, déjà dans la liste ({})", short(&src)))
+                                    RichText::new(format!("Similar, already in the list ({})", short(&src)))
                                         .size(12.0)
                                         .color(color::TEXT_DIM),
                                 );
                                 for (id, s) in sugg {
                                     let selected = self.target.as_deref() == Some(id.as_str());
                                     if block_line(ui, cx, colors, &id, selected, |ui| {
-                                        theme::badge(ui, format!("{:.0} %", s * 100.0), theme::similarity_color(s));
+                                        theme::badge(ui, format!("{:.0}%", s * 100.0), theme::similarity_color(s));
                                     }) {
                                         self.target = Some(id);
                                     }
@@ -156,14 +156,14 @@ impl Picker {
                                 ui.add_space(6.0);
                             }
                         }
-                        if needle.is_empty() || "rien supprimer air".contains(&needle) {
+                        if needle.is_empty() || "nothing delete air".contains(&needle) {
                             let selected = self.target.as_deref() == Some(AIR);
                             if block_line(ui, cx, colors, AIR, selected, |_| {}) {
                                 self.target = Some(AIR.to_owned());
                             }
                             ui.add_space(6.0);
                         }
-                        ui.label(RichText::new("Tous les blocs").size(12.0).color(color::TEXT_DIM));
+                        ui.label(RichText::new("All blocks").size(12.0).color(color::TEXT_DIM));
                         for b in BlockCatalog::embedded()
                             .blocks()
                             .iter()
@@ -183,14 +183,14 @@ impl Picker {
             ui.add_space(10.0);
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Annuler").clicked() {
+                if ui.button("Cancel").clicked() {
                     result = Some(None);
                 }
                 if self.fixed
                     && self.sources.len() == 1
                     && let Some(s) = self.sources.iter().next()
                     && config.overrides.contains_key(s)
-                    && ui.button(format!("{}  Revenir au choix automatique", icons::ARROW_COUNTER_CLOCKWISE)).clicked()
+                    && ui.button(format!("{}  Back to automatic choice", icons::ARROW_COUNTER_CLOCKWISE)).clicked()
                 {
                     result = Some(Some(Event::ClearOverride(s.clone())));
                 }
@@ -199,9 +199,9 @@ impl Picker {
                         self.sources.iter().filter(|s| Some(*s) != self.target.as_ref()).cloned().collect();
                     let ready = !sources.is_empty() && self.target.is_some();
                     let label = match &self.target {
-                        Some(t) if t == AIR => format!("{}  Supprimer", icons::TRASH),
-                        Some(t) => format!("{}  Remplacer par {}", icons::CHECK, short(t)),
-                        None => "Choisis un bloc".to_owned(),
+                        Some(t) if t == AIR => format!("{}  Delete", icons::TRASH),
+                        Some(t) => format!("{}  Replace with {}", icons::CHECK, short(t)),
+                        None => "Choose a block".to_owned(),
                     };
                     ui.add_enabled_ui(ready, |ui| {
                         if theme::primary_button(ui, label).clicked()
@@ -211,14 +211,7 @@ impl Picker {
                         }
                     });
                     if !self.fixed {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} sélectionné{}",
-                                sources.len(),
-                                if sources.len() > 1 { "s" } else { "" }
-                            ))
-                            .color(color::TEXT_DIM),
-                        );
+                        ui.label(RichText::new(format!("{} selected", sources.len())).color(color::TEXT_DIM));
                     }
                 });
             });

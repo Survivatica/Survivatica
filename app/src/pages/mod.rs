@@ -41,6 +41,9 @@ pub enum Page {
 }
 
 impl Page {
+    /// Every page, in the rail's order.
+    pub const ALL: [Page; 6] = [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
+
     /// The page's icon: the same in the rail, the panel heading and the home page.
     pub fn icon(self) -> &'static str {
         match self {
@@ -55,12 +58,12 @@ impl Page {
 
     pub fn title(self) -> &'static str {
         match self {
-            Page::Home => "Accueil",
-            Page::Inspect => "Inspecteur",
-            Page::Replace => "Remplacer et simplifier",
-            Page::Prune => "Nettoyer",
-            Page::Split => "Découpage survie",
-            Page::Progress => "Avancement",
+            Page::Home => "Home",
+            Page::Inspect => "Inspector",
+            Page::Replace => "Replace & simplify",
+            Page::Prune => "Clean up",
+            Page::Split => "Split",
+            Page::Progress => "Progress",
         }
     }
 }
@@ -78,6 +81,8 @@ pub enum Action {
     },
     Undo,
     Redo,
+    /// Go this many steps back (negative) or forward in the history.
+    Jump(isize),
     /// Show another structure instead of the document, or go back (`None`).
     Preview(Option<(String, Arc<Structure>)>),
     /// Save the current content as a new .litematic.
@@ -130,7 +135,7 @@ impl ViewFilters {
             self.blocks.remove(i);
             return false;
         }
-        self.blocks.push((format!("Bloc {}", short_id(id)), id.to_owned()));
+        self.blocks.push((format!("Block {}", short_id(id)), id.to_owned()));
         true
     }
 
@@ -163,6 +168,12 @@ impl ViewFilters {
     pub fn has_region_entry(&self, prefix: &str) -> bool {
         self.regions.iter().any(|(l, _)| l.starts_with(prefix))
     }
+}
+
+/// Id of the search field of the page shown (Ctrl+F focuses it). One page
+/// is shown at a time, so they can share it.
+pub fn search_id() -> egui::Id {
+    egui::Id::unique("page-search")
 }
 
 /// A block id without its namespace for vanilla blocks (`oak_slab`), with it
@@ -212,9 +223,9 @@ mod tests {
         let b1 = BlockBox::new(IVec3::ZERO, IVec3::ONE);
         let b2 = BlockBox::new(IVec3::ONE, IVec3::splat(2));
         f.toggle_region("r1", Arc::from(vec![b1]));
-        f.set_region_entry("Sélection", Some(("Sélection (1)".into(), Arc::from(vec![b2]))));
+        f.set_region_entry("Selection", Some(("Selection (1)".into(), Arc::from(vec![b2]))));
         assert_eq!(f.to_filter(&palette).regions.as_deref(), Some(&[b1, b2][..]));
-        f.set_region_entry("Sélection", None);
+        f.set_region_entry("Selection", None);
         assert_eq!(f.regions.len(), 1);
     }
 
@@ -229,7 +240,7 @@ mod tests {
         assert_eq!(f.to_filter(&before).states.as_deref(), Some(&[false, true, false][..]));
         assert_eq!(f.to_filter(&after).states.as_deref(), Some(&[false, false, true][..]));
         assert!(f.shows_block_type("minecraft:dirt"));
-        assert_eq!(f.blocks[0].0, "Bloc dirt");
+        assert_eq!(f.blocks[0].0, "Block dirt");
         f.remove_block_type("minecraft:dirt");
         assert!(f.blocks.is_empty());
     }

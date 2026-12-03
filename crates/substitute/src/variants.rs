@@ -6,7 +6,7 @@ use litestudio_materials::BlockCatalog;
 
 use crate::class::{Class, vanilla_name};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Variant {
     Stripped,
     Mossy,
@@ -42,13 +42,13 @@ impl Variant {
 
     pub fn label(self) -> &'static str {
         match self {
-            Variant::Stripped => "Écorcé",
-            Variant::Mossy => "Moussu",
-            Variant::Cracked => "Fissuré",
-            Variant::Chiseled => "Sculpté",
-            Variant::Polished => "Poli",
-            Variant::Smooth => "Lisse",
-            Variant::Cut => "Taillé",
+            Variant::Stripped => "Stripped",
+            Variant::Mossy => "Mossy",
+            Variant::Cracked => "Cracked",
+            Variant::Chiseled => "Chiseled",
+            Variant::Polished => "Polished",
+            Variant::Smooth => "Smooth",
+            Variant::Cut => "Cut",
         }
     }
 

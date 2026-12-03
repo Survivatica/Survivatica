@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use litestudio_materials::BlockCatalog;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum FamilyId {
     Wood,
     Leaves,
@@ -85,18 +85,18 @@ impl Families {
 }
 
 const WOODS: &[(&str, &str)] = &[
-    ("oak", "Chêne"),
-    ("spruce", "Sapin"),
-    ("birch", "Bouleau"),
-    ("jungle", "Acajou"),
+    ("oak", "Oak"),
+    ("spruce", "Spruce"),
+    ("birch", "Birch"),
+    ("jungle", "Jungle"),
     ("acacia", "Acacia"),
-    ("dark_oak", "Chêne noir"),
-    ("mangrove", "Palétuvier"),
-    ("cherry", "Cerisier"),
-    ("pale_oak", "Chêne pâle"),
-    ("bamboo", "Bambou"),
-    ("crimson", "Carmin"),
-    ("warped", "Biscornu"),
+    ("dark_oak", "Dark oak"),
+    ("mangrove", "Mangrove"),
+    ("cherry", "Cherry"),
+    ("pale_oak", "Pale oak"),
+    ("bamboo", "Bamboo"),
+    ("crimson", "Crimson"),
+    ("warped", "Warped"),
 ];
 
 const WOOD_SHAPES: &[(&str, &[&str])] = &[
@@ -121,36 +121,36 @@ const WOOD_SHAPES: &[(&str, &[&str])] = &[
 ];
 
 const LEAVES: &[(&str, &str)] = &[
-    ("oak", "Chêne"),
-    ("spruce", "Sapin"),
-    ("birch", "Bouleau"),
-    ("jungle", "Acajou"),
+    ("oak", "Oak"),
+    ("spruce", "Spruce"),
+    ("birch", "Birch"),
+    ("jungle", "Jungle"),
     ("acacia", "Acacia"),
-    ("dark_oak", "Chêne noir"),
-    ("mangrove", "Palétuvier"),
-    ("cherry", "Cerisier"),
-    ("pale_oak", "Chêne pâle"),
-    ("azalea", "Azalée"),
-    ("flowering_azalea", "Azalée en fleurs"),
+    ("dark_oak", "Dark oak"),
+    ("mangrove", "Mangrove"),
+    ("cherry", "Cherry"),
+    ("pale_oak", "Pale oak"),
+    ("azalea", "Azalea"),
+    ("flowering_azalea", "Flowering azalea"),
 ];
 
 const DYES: &[(&str, &str)] = &[
-    ("white", "Blanc"),
-    ("light_gray", "Gris clair"),
-    ("gray", "Gris"),
-    ("black", "Noir"),
-    ("brown", "Marron"),
-    ("red", "Rouge"),
+    ("white", "White"),
+    ("light_gray", "Light gray"),
+    ("gray", "Gray"),
+    ("black", "Black"),
+    ("brown", "Brown"),
+    ("red", "Red"),
     ("orange", "Orange"),
-    ("yellow", "Jaune"),
-    ("lime", "Vert clair"),
-    ("green", "Vert"),
+    ("yellow", "Yellow"),
+    ("lime", "Lime"),
+    ("green", "Green"),
     ("cyan", "Cyan"),
-    ("light_blue", "Bleu clair"),
-    ("blue", "Bleu"),
-    ("purple", "Violet"),
+    ("light_blue", "Light blue"),
+    ("blue", "Blue"),
+    ("purple", "Purple"),
     ("magenta", "Magenta"),
-    ("pink", "Rose"),
+    ("pink", "Pink"),
 ];
 
 const COLOR_SHAPES: &[(&str, &[&str])] = &[
@@ -299,10 +299,10 @@ fn build() -> Families {
     let wood = WOODS.iter().filter_map(|(k, l)| templated(c, k, l, WOOD_SHAPES)).collect();
     let leaves = LEAVES.iter().filter_map(|(k, l)| templated(c, k, l, &[("leaves", &["{}_leaves"])])).collect();
     let mut colors: Vec<Material> = DYES.iter().filter_map(|(k, l)| templated(c, k, l, COLOR_SHAPES)).collect();
-    colors.push(explicit(c, "plain", "Sans teinte", &[("terracotta", "terracotta"), ("candle", "candle")]));
+    colors.push(explicit(c, "plain", "Undyed", &[("terracotta", "terracotta"), ("candle", "candle")]));
     let mut glass = vec![
-        explicit(c, "clear", "Verre", &[("block", "glass"), ("pane", "glass_pane")]),
-        explicit(c, "tinted", "Verre teinté (fumé)", &[("block", "tinted_glass")]),
+        explicit(c, "clear", "Glass", &[("block", "glass"), ("pane", "glass_pane")]),
+        explicit(c, "tinted", "Tinted glass", &[("block", "tinted_glass")]),
     ];
     glass.extend(DYES.iter().filter_map(|(k, l)| templated(c, k, l, GLASS_SHAPES)));
     let stones = STONES.iter().filter_map(|b| stone(c, b)).collect();
@@ -310,36 +310,36 @@ fn build() -> Families {
     let list = vec![
         Family {
             id: FamilyId::Wood,
-            name: "Bois",
-            description: "Planches, bûches, escaliers, dalles, barrières, portes, trappes, boutons, panneaux, étagères…",
+            name: "Wood",
+            description: "Planks, logs, stairs, slabs, fences, doors, trapdoors, buttons, signs, shelves…",
             consistent: true,
             materials: wood,
         },
         Family {
             id: FamilyId::Leaves,
-            name: "Feuillage",
-            description: "Les feuilles des arbres : une ou deux essences au lieu de toutes.",
+            name: "Leaves",
+            description: "Tree leaves: one or two kinds instead of all of them.",
             consistent: true,
             materials: leaves,
         },
         Family {
             id: FamilyId::Stone,
-            name: "Pierres et maçonnerie",
-            description: "Pierre, briques, andésite, deepslate, grès, prismarine, quartz… avec leurs escaliers, dalles et murets.",
+            name: "Stone & masonry",
+            description: "Stone, bricks, andesite, deepslate, sandstone, prismarine, quartz… with their stairs, slabs and walls.",
             consistent: true,
             materials: stones,
         },
         Family {
             id: FamilyId::Colors,
-            name: "Couleurs",
-            description: "Laine, béton, terracotta, poudre de béton, tapis, lits et bougies : 16 teintes.",
+            name: "Colors",
+            description: "Wool, concrete, terracotta, concrete powder, carpets, beds and candles: 16 colors.",
             consistent: false,
             materials: colors,
         },
         Family {
             id: FamilyId::Glass,
-            name: "Verre",
-            description: "Verre, verre teinté et vitres de couleur.",
+            name: "Glass",
+            description: "Glass, stained glass and stained glass panes.",
             consistent: false,
             materials: glass,
         },

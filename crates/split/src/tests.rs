@@ -189,7 +189,7 @@ fn region_names_widen_past_999() {
 
 #[test]
 fn sample_schematics_split_exactly() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shématics");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
