@@ -22,6 +22,7 @@ litestudio-render = { version = "0.1.0", path = "../crates/render" }
 litestudio-schematic = { version = "0.1.0", path = "../crates/schematic" }
 litestudio-split = { version = "0.1.0", path = "../crates/split" }
 litestudio-substitute = { version = "0.1.0", path = "../crates/substitute" }
+litestudio-world = { version = "0.1.0", path = "../crates/world" }
 log = "0.4.35"
 png = "0.18.1"
 serde_json = "1.0.154"
@@ -39,4 +40,5 @@ winresource = "0.1"
 workspace = true
 
 [dev-dependencies]
+litestudio-world = { version = "0.1.0", path = "../crates/world", features = ["test-util"] }
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }

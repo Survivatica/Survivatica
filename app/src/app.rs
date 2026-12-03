@@ -31,7 +31,8 @@ enum ViewJob {
     Commit(String),
     /// Steps back (negative) or forward in the history.
     Jump(isize),
-    Preview(String),
+    /// Label, and palette entries to tint from (see [`DocView::build_tinted`]).
+    Preview(String, Option<(u32, [u8; 3])>),
     Rebake,
 }
 
@@ -318,13 +319,17 @@ impl LitestudioApp {
         }
         let (packs, generation) = self.bake_source();
         let label = match &kind {
-            ViewJob::Commit(l) | ViewJob::Preview(l) => l.clone(),
+            ViewJob::Commit(l) | ViewJob::Preview(l, _) => l.clone(),
             ViewJob::Jump(-1) => "Undoing".into(),
             ViewJob::Jump(1) => "Redoing".into(),
             ViewJob::Jump(_) => "Going back in history".into(),
             ViewJob::Rebake => "Applying textures".into(),
         };
-        let job = Job::spawn(label, ctx, move |_| DocView::build(structure, packs.as_deref(), generation));
+        let tint = match &kind {
+            ViewJob::Preview(_, tint) => *tint,
+            _ => None,
+        };
+        let job = Job::spawn(label, ctx, move |_| DocView::build_tinted(structure, packs.as_deref(), generation, tint));
         self.view_job = Some(ViewTask { kind, doc, job });
     }
 
@@ -367,7 +372,7 @@ impl LitestudioApp {
                             self.notifications.push(Level::Success, label);
                         }
                         ViewJob::Jump(steps) => doc.finish_jump(steps, view),
-                        ViewJob::Preview(label) => doc.preview = Some(Preview { label, view }),
+                        ViewJob::Preview(label, _) => doc.preview = Some(Preview { label, view }),
                         ViewJob::Rebake => {
                             doc.view = view;
                             doc.preview = None;
@@ -496,7 +501,10 @@ impl LitestudioApp {
                     }
                 }
                 Action::Preview(Some((label, structure))) => {
-                    self.start_view_job(ctx, ViewJob::Preview(label), structure);
+                    self.start_view_job(ctx, ViewJob::Preview(label, None), structure);
+                }
+                Action::PreviewTinted { label, structure, tint_from, color } => {
+                    self.start_view_job(ctx, ViewJob::Preview(label, Some((tint_from, color))), structure);
                 }
                 Action::Preview(None) => {
                     self.drop_pending_preview();
@@ -545,13 +553,21 @@ impl LitestudioApp {
 
     /// A preview still being built would show up after it was closed.
     fn drop_pending_preview(&mut self) {
-        if self.view_job.as_ref().is_some_and(|t| matches!(t.kind, ViewJob::Preview(_))) {
+        if self.view_job.as_ref().is_some_and(|t| matches!(t.kind, ViewJob::Preview(..))) {
             self.view_job = None;
         }
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        // A world folder dropped on the progress page: follow the build in it.
+        if self.page == Page::Progress
+            && self.doc.is_some()
+            && let Some(world) = dropped.iter().find(|p| litestudio_world::is_world_dir(p))
+        {
+            self.progress.load_capture(ctx, world.clone());
+            return;
+        }
         if let Some(path) = dropped.into_iter().find(|p| is_litematic(p)) {
             // On the progress page, a dropped file is the survival capture.
             if self.page == Page::Progress && self.doc.is_some() {
@@ -1277,6 +1293,12 @@ impl LitestudioApp {
     /// even when it is not the visible tool.
     pub fn prune_busy_for_test(&self) -> bool {
         self.prune.is_busy_for_test()
+    }
+
+    /// Read a world on the progress page, around `center`.
+    pub fn read_world_for_test(&mut self, ctx: &egui::Context, world: PathBuf, center: glam::IVec3) {
+        let base = self.doc.as_ref().expect("a document").structure().clone();
+        self.progress.read_world_for_test(ctx, &base, world, center);
     }
 
     pub fn progress_busy_for_test(&self) -> bool {

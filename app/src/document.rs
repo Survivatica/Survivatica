@@ -34,14 +34,29 @@ pub struct DocView {
 
 impl DocView {
     pub fn build(structure: Arc<Structure>, packs: Option<&ResourcePacks>, resources: u64) -> Result<Self, String> {
+        Self::build_tinted(structure, packs, resources, None)
+    }
+
+    /// Like [`DocView::build`], with the palette entries from `tint.0` on
+    /// drawn tinted by `tint.1` (sRGB), e.g. blocks not built yet.
+    pub fn build_tinted(
+        structure: Arc<Structure>,
+        packs: Option<&ResourcePacks>,
+        resources: u64,
+        tint: Option<(u32, [u8; 3])>,
+    ) -> Result<Self, String> {
         if structure.palette.len() > usize::from(u16::MAX) {
             return Err("palette too large for the viewer (more than 65,535 states)".into());
         }
         let world = VoxelWorld::from_structure(&structure);
-        let palette = match packs {
-            Some(p) => RenderPalette::new(&structure.palette, litestudio_assets::bake_palette(p, &structure.palette)),
-            None => RenderPalette::flat(&structure.palette),
+        let mut baked = match packs {
+            Some(p) => litestudio_assets::bake_palette(p, &structure.palette),
+            None => litestudio_mesh::appearance::flat_palette(&structure.palette),
         };
+        if let Some((from, color)) = tint {
+            baked.tint_entries(from as usize, color);
+        }
+        let palette = RenderPalette::new(&structure.palette, baked);
         let mut counts = vec![0u64; structure.palette.len()];
         for &s in &structure.states {
             counts[s as usize] += 1;

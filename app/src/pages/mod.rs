@@ -19,6 +19,8 @@ use litestudio_schematic::{BlockBox, BlockState, Structure};
 
 pub use inspect::InspectTool;
 pub use progress::ProgressTool;
+#[cfg(test)]
+pub use progress::ViewMode;
 pub use prune::PruneTool;
 pub use replace::{PREVIEW_LABEL as REPLACE_PREVIEW, ReplacePage, apply_mapping};
 pub use settings::SettingsWindow;
@@ -85,6 +87,14 @@ pub enum Action {
     Jump(isize),
     /// Show another structure instead of the document, or go back (`None`).
     Preview(Option<(String, Arc<Structure>)>),
+    /// A preview whose palette entries from `tint_from` on are drawn
+    /// tinted by `color` (sRGB).
+    PreviewTinted {
+        label: String,
+        structure: Arc<Structure>,
+        tint_from: u32,
+        color: [u8; 3],
+    },
     /// Save the current content as a new .litematic.
     ExportDialog,
     OpenSettings,

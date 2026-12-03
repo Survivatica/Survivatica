@@ -186,6 +186,82 @@ fn ui_snapshots() {
     save(&mut harness, "07-home-recent");
 }
 
+/// Progress read from a world save: the build placed rotated in a synthetic
+/// world, 60 % built with a few wrong blocks, shown in each view mode.
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_world_progress() {
+    use litestudio_compare::{Mirror, Rotation, Transform};
+    use litestudio_schematic::BlockState;
+
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let base = Structure::from_litematic(&Litematic::read(&sample).unwrap()).unwrap();
+    let placed = Transform::new(Rotation::R90, Mirror::None, IVec3::new(500, 64, -300));
+    let bounds = placed.apply_box(&base.bounds().unwrap());
+    let mut blocks = Vec::new();
+    for x in bounds.min.x - 8..bounds.max.x + 8 {
+        for z in bounds.min.z - 8..bounds.max.z + 8 {
+            for y in 56..63 {
+                blocks.push((IVec3::new(x, y, z), BlockState::simple("stone")));
+            }
+            blocks.push((IVec3::new(x, 63, z), BlockState::simple("grass_block")));
+        }
+    }
+    for (&p, &s) in base.positions.iter().zip(&base.states) {
+        let at = placed.apply_pos(p);
+        match (p.x * 31 + p.y * 17 + p.z * 13).rem_euclid(10) {
+            0..6 => blocks.push((at, placed.apply_state(&base.palette[s as usize]))),
+            6 if p.y % 7 == 0 => blocks.push((at, BlockState::simple("cobblestone"))),
+            _ => {}
+        }
+    }
+    let world = std::env::temp_dir().join(format!("litestudio-snapshot-world-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&world);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+    litestudio_world::testutil::write_world(&world, &blocks, now - 40);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 1700.0))
+        .wgpu()
+        .build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().open_for_test(&ctx, sample);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().navigate_for_test(Page::Progress);
+    harness.run_steps(2);
+    let center = (bounds.min + bounds.max) / 2 + IVec3::new(3, 0, -4);
+    harness.state_mut().read_world_for_test(&ctx, world.clone(), IVec3::new(center.x, 64, center.z));
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+    save(&mut harness, "10-progress-world");
+    for (mode, name) in [
+        (crate::pages::ViewMode::Everything, "11-progress-world-everything"),
+        (crate::pages::ViewMode::Built, "12-progress-world-built"),
+        (crate::pages::ViewMode::Remaining, "13-progress-world-remaining"),
+    ] {
+        harness.state_mut().progress_tool_for_test().show_for_test(mode);
+        harness.run_steps(3);
+        settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+        save(&mut harness, name);
+    }
+    // More is built, the game saves: a refresh only reads the chunks saved since.
+    for (&p, &s) in base.positions.iter().zip(&base.states) {
+        if (p.x * 31 + p.y * 17 + p.z * 13).rem_euclid(10) == 7 && p.y < 12 {
+            blocks.push((placed.apply_pos(p), placed.apply_state(&base.palette[s as usize])));
+        }
+    }
+    litestudio_world::testutil::write_world(&world, &blocks, now);
+    harness.state_mut().progress_tool_for_test().refresh_for_test(&ctx);
+    harness.run_steps(3);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+    save(&mut harness, "14-progress-world-refreshed");
+    std::fs::remove_dir_all(&world).unwrap();
+}
+
 /// The whole rules column of the replace page, in a tall window, then in a
 /// small one with every material listed (chips must wrap, nothing overflows).
 #[test]
