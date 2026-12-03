@@ -128,6 +128,12 @@ pub enum Action {
     ReadNow(String),
     /// Open a project's schematic in the viewer.
     OpenProject(String),
+    /// Show a project's dashboard.
+    ShowProject(String),
+    /// Open a project and show what is left to build, read from its world.
+    ShowRemaining(String),
+    /// Start a project from the open schematic, at this place in a world.
+    FollowAsProject(Box<litestudio_store::Link>),
     SaveSession(litestudio_store::Session),
     AddSession(String, litestudio_store::Session),
     HideSession(i64, bool),
@@ -255,6 +261,7 @@ pub struct PageContext<'a> {
     pub resources: &'a mut Resources,
     pub library: &'a Library,
     pub tracker: &'a crate::tracker::Tracker,
+    pub thumbnails: &'a mut crate::thumbnails::Thumbnails,
     pub actions: &'a mut Vec<Action>,
 }
 

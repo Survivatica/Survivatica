@@ -67,8 +67,8 @@ struct SaveTask {
 enum OpenTarget {
     File(PathBuf),
     Work(String),
-    /// A project's own copy of its schematic.
-    Project(String),
+    /// A project's own copy of its schematic (and show what is left of it).
+    Project(String, bool),
 }
 
 /// A file being written: for which document, with which content (and the
@@ -79,6 +79,18 @@ struct ExportTask {
     project: Option<String>,
     job: Job<PathBuf>,
 }
+
+/// What a project's play session built so far, for its notifications.
+#[derive(Default)]
+struct SessionToast {
+    placed: u64,
+    removed: u64,
+    last_change: Option<std::time::Instant>,
+    last_toast: Option<std::time::Instant>,
+}
+
+/// A building session is announced at most this often.
+const SESSION_TOAST_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// A project being created: its files in the background, then its rows.
 struct CreateTask {
@@ -115,14 +127,18 @@ pub struct LitestudioApp {
     loading: Option<Job<Document>>,
     /// The file being loaded is a project's: the path to show for it.
     loading_project: Option<PathBuf>,
+    /// ...and once loaded, show what is left of this project.
+    loading_remaining: Option<String>,
     open_dialog: Option<Job<Option<PathBuf>>>,
     export_dialog: Option<Job<Option<PathBuf>>>,
     /// The export being chosen also starts a project.
     export_starts_project: bool,
     export_write: Option<ExportTask>,
     projects_page: ProjectsPage,
+    thumbnails: crate::thumbnails::Thumbnails,
     tracker: Tracker,
     creating: Vec<CreateTask>,
+    session_toasts: std::collections::HashMap<String, SessionToast>,
     work_save: Option<SaveTask>,
     library: Library,
     view_job: Option<ViewTask>,
@@ -171,13 +187,16 @@ impl LitestudioApp {
             doc: None,
             loading: None,
             loading_project: None,
+            loading_remaining: None,
             open_dialog: None,
             export_dialog: None,
             export_starts_project: false,
             export_write: None,
             projects_page: ProjectsPage::default(),
+            thumbnails: Default::default(),
             tracker: Tracker::default(),
             creating: Vec::new(),
+            session_toasts: Default::default(),
             work_save: None,
             library,
             view_job: None,
@@ -371,13 +390,13 @@ impl LitestudioApp {
         match target {
             OpenTarget::File(path) => self.open(ctx, path),
             OpenTarget::Work(id) => self.open_work(ctx, &id),
-            OpenTarget::Project(id) => self.open_project(ctx, &id),
+            OpenTarget::Project(id, remaining) => self.open_project(ctx, &id, remaining),
         }
     }
 
     /// Open the schematic a project builds, shown under the file that was
     /// placed in the world (or the project's name).
-    fn open_project(&mut self, ctx: &egui::Context, id: &str) {
+    fn open_project(&mut self, ctx: &egui::Context, id: &str, remaining: bool) {
         let Some(store) = &self.library.store else { return };
         let Some(p) = self.library.projects.iter().find(|p| p.id == id) else { return };
         let target = store.project_target(id);
@@ -388,6 +407,7 @@ impl LitestudioApp {
         let shown = p.schematic_path.clone().unwrap_or_else(|| store.project_dir(id).join(format!("{name}.litematic")));
         self.open(ctx, target);
         self.loading_project = Some(shown);
+        self.loading_remaining = remaining.then(|| id.to_owned());
     }
 
     fn open_work(&mut self, ctx: &egui::Context, id: &str) {
@@ -404,6 +424,7 @@ impl LitestudioApp {
             job.cancel();
         }
         self.loading_project = None;
+        self.loading_remaining = None;
         let (packs, generation) = self.bake_source();
         self.loading = Some(Job::spawn(format!("Loading {}", work.name), ctx, move |job| {
             Document::load_work(&work, infos, &base, &paths, packs.as_deref(), generation, job)
@@ -424,18 +445,27 @@ impl LitestudioApp {
             return self.notifications.push(Level::Info, "A change is in progress: save again in a moment");
         }
         let link = match &doc.work {
-            Some(w) => WorkLink { persisted: doc.steps().0.len(), ..w.clone() },
+            Some(w) => WorkLink { persisted: doc.steps().0.len(), saved_at: litestudio_store::now_ms(), ..w.clone() },
             None => WorkLink {
                 id: litestudio_store::new_id(),
                 name: doc.title(),
                 created_at: litestudio_store::now_ms(),
+                saved_at: litestudio_store::now_ms(),
                 persisted: doc.steps().0.len(),
             },
         };
         let files: WorkFiles = doc.work_files(store, &link.id);
         let (base, current) = (doc.base.clone(), doc.structure().clone());
+        let thumb = store.work_thumbnail(&link.id);
+        let (packs, _) = self.bake_source();
         let job = Job::spawn("Saving", ctx, move |_| {
             files.write()?;
+            // The preview shown on the home page (not worth failing the save).
+            let colors = crate::projects::palette_colors(&current, packs.as_deref());
+            let image = crate::projects::render_preview(&current, &colors);
+            if let Err(e) = crate::projects::write_png(&thumb, &image, crate::projects::PREVIEW_SIZE) {
+                log::warn!("work preview: {e}");
+            }
             Ok(crate::document::item_totals(&base, &current))
         });
         self.work_save = Some(SaveTask { doc: doc.id, link, structure: doc.structure().clone(), job });
@@ -444,6 +474,7 @@ impl LitestudioApp {
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         self.loading_project = None;
+        self.loading_remaining = None;
         if let Some(job) = &self.loading {
             job.cancel();
         }
@@ -511,7 +542,13 @@ impl LitestudioApp {
     /// Start a project from the open document (`exported`: the file written
     /// for it, `id`: the id stamped in it). Its work is saved first, so the
     /// project keeps what was changed in Survivatica.
-    fn start_project(&mut self, ctx: &egui::Context, id: Option<String>, exported: Option<PathBuf>) {
+    fn start_project(
+        &mut self,
+        ctx: &egui::Context,
+        id: Option<String>,
+        exported: Option<PathBuf>,
+        link: Option<litestudio_store::Link>,
+    ) {
         if self.doc.as_ref().is_some_and(|d| d.work.is_none() || d.is_dirty()) {
             self.save_work(ctx);
         }
@@ -540,7 +577,7 @@ impl LitestudioApp {
             let colors = crate::projects::palette_colors(&new.structure, packs.as_deref());
             crate::projects::prepare(NewProject { colors, ..new })
         });
-        self.creating.push(CreateTask { link: None, job });
+        self.creating.push(CreateTask { link, job });
     }
 
     /// Follow a placement detected in a world as a new project.
@@ -592,7 +629,6 @@ impl LitestudioApp {
                 Ok(p) => {
                     self.library.log("project_start", serde_json::json!({"project": p.id, "blocks": p.total_blocks}));
                     self.library.refresh();
-                    self.projects_page.forget_preview(&p.id);
                     self.tracker.read_now(&p.id);
                     self.notifications.push(Level::Success, format!("Project started: {}", p.name));
                 }
@@ -608,9 +644,22 @@ impl LitestudioApp {
                     (Level::Info, format!("{name} was placed in a world: follow it from the Projects page"))
                 }
                 tracker::Event::Progress { project, placed, removed } => {
-                    let mut t = format!("{project}: +{} blocks", theme::format_count(placed));
-                    if removed > 0 {
-                        t.push_str(&format!(", −{}", theme::format_count(removed)));
+                    // One toast when a session starts, then at most every few
+                    // minutes, with the session's total so far.
+                    let s = self.session_toasts.entry(project.clone()).or_default();
+                    if s.last_change.is_none_or(|t| t.elapsed().as_millis() as i64 > litestudio_store::SESSION_GAP_MS) {
+                        *s = SessionToast::default();
+                    }
+                    s.placed += placed;
+                    s.removed += removed;
+                    s.last_change = Some(std::time::Instant::now());
+                    if s.last_toast.is_some_and(|t| t.elapsed() < SESSION_TOAST_EVERY) {
+                        continue;
+                    }
+                    s.last_toast = Some(std::time::Instant::now());
+                    let mut t = format!("{project}: +{} blocks this session", theme::format_count(s.placed));
+                    if s.removed > 0 {
+                        t.push_str(&format!(" (−{} broken)", theme::format_count(s.removed)));
                     }
                     (Level::Info, t)
                 }
@@ -636,7 +685,6 @@ impl LitestudioApp {
             },
             Action::DeleteProject(id) => {
                 self.tracker.reset(&id);
-                self.projects_page.forget_preview(&id);
                 store.delete_project(&id)
             }
             Action::Unlink(id) => {
@@ -776,7 +824,7 @@ impl LitestudioApp {
                     );
                     self.notifications.push(Level::Success, format!("Exported: {}", path.display()));
                     if project.is_some() {
-                        self.start_project(ctx, project, Some(path));
+                        self.start_project(ctx, project, Some(path), None);
                     }
                     self.after_save(ctx);
                 }
@@ -887,6 +935,13 @@ impl LitestudioApp {
         if self.page.standalone() {
             self.page = Page::Inspect;
         }
+        if let Some(id) = self.loading_remaining.take()
+            && let Some((_, link)) = self.library.links.iter().find(|(p, _)| *p == id)
+            && let Some(doc) = &self.doc
+        {
+            self.progress.follow(ctx, link, doc.path.clone());
+            self.page = Page::Progress;
+        }
     }
 
     fn apply(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
@@ -919,10 +974,16 @@ impl LitestudioApp {
                         self.export_starts_project = false;
                     }
                 }
-                Action::NewProjectFromDoc => self.start_project(ctx, None, None),
+                Action::NewProjectFromDoc => self.start_project(ctx, None, None, None),
                 Action::TrackDetected(key) => self.track_detected(ctx, &key),
                 Action::ReadNow(id) => self.tracker.read_now(&id),
-                Action::OpenProject(id) => self.request_open(ctx, OpenTarget::Project(id)),
+                Action::OpenProject(id) => self.request_open(ctx, OpenTarget::Project(id, false)),
+                Action::ShowRemaining(id) => self.request_open(ctx, OpenTarget::Project(id, true)),
+                Action::FollowAsProject(link) => self.start_project(ctx, None, None, Some(*link)),
+                Action::ShowProject(id) => {
+                    self.projects_page.select(&id);
+                    self.page = Page::Projects;
+                }
                 a @ (Action::SaveProject(_)
                 | Action::AutoColor(_)
                 | Action::DeleteProject(_)
@@ -931,7 +992,7 @@ impl LitestudioApp {
                 | Action::AddSession(..)
                 | Action::HideSession(..)
                 | Action::IgnoreDetected(_)) => self.project_action(a),
-                Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
+                Action::ForgetRecent(path) => self.settings.forget_recent(&path),
                 Action::Navigate(page) => {
                     self.page = page;
                     self.viewport.picking = false;
@@ -1193,16 +1254,30 @@ impl LitestudioApp {
             ui.add_space(4.0);
             match &self.doc {
                 Some(doc) => {
-                    ui.label(RichText::new(doc.title()).strong().size(15.0));
+                    ui.label(RichText::new(doc.title()).strong().size(15.0))
+                        .on_hover_text(doc.path.display().to_string());
+                    // Where the content stands: saved, or not.
                     if doc.is_dirty() {
-                        ui.label(RichText::new("•").size(18.0).color(color::WARNING))
-                            .on_hover_text("Unsaved changes (Ctrl+S)");
+                        let text = RichText::new(format!("{}  Unsaved changes", icons::WARNING_CIRCLE))
+                            .color(color::WARNING)
+                            .size(13.0);
+                        if ui
+                            .add(egui::Button::new(text).frame(false))
+                            .on_hover_text("Save your work with its whole history (Ctrl+S)")
+                            .clicked()
+                        {
+                            actions.push(Action::SaveWork);
+                        }
+                    } else if let Some(w) = &doc.work {
+                        ui.label(
+                            RichText::new(format!("{}  Saved {}", icons::CHECK, crate::timefmt::ago(w.saved_at)))
+                                .color(color::TEXT_DIM)
+                                .size(13.0),
+                        )
+                        .on_hover_text(format!("“{}” in the data folder, with its whole history", w.name));
+                    } else {
+                        ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT).size(13.0));
                     }
-                    if let Some(w) = &doc.work {
-                        theme::badge(ui, format!("{}  Saved work", icons::FOLDER), color::INFO)
-                            .on_hover_text(format!("“{}” in the data folder, with its whole history", w.name));
-                    }
-                    ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
                     // What the edits changed since the file was opened.
                     let delta = doc.structure().block_count() as i64 - doc.opened_blocks as i64;
                     if delta != 0 {
@@ -1383,7 +1458,7 @@ impl LitestudioApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.doc.is_some() {
                     ui.label(
-                        RichText::new(format!("{:.0} i/s", self.viewport.fps())).color(color::TEXT_FAINT).size(12.0),
+                        RichText::new(format!("{:.0} fps", self.viewport.fps())).color(color::TEXT_FAINT).size(12.0),
                     );
                 }
                 let (glyph, c) = match self.resources.status {
@@ -1571,6 +1646,7 @@ impl eframe::App for LitestudioApp {
             resources: &mut self.resources,
             library: &self.library,
             tracker: &self.tracker,
+            thumbnails: &mut self.thumbnails,
             actions: &mut actions,
         };
         // Replace is a full page; the other tools sit beside the 3D view.
@@ -1867,6 +1943,7 @@ impl LitestudioApp {
             resources: &mut self.resources,
             library: &self.library,
             tracker: &self.tracker,
+            thumbnails: &mut self.thumbnails,
             actions: &mut actions,
         };
         self.split.start(&mut cx);
@@ -1890,6 +1967,10 @@ impl LitestudioApp {
 
     pub fn apply_for_test(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         self.apply(ctx, actions);
+    }
+
+    pub fn settings_page_for_test(&mut self) -> &mut SettingsPage {
+        &mut self.settings_page
     }
 
     pub fn open_settings_for_test(&mut self, section: SettingsSection) {

@@ -115,3 +115,24 @@ fn progress_read_from_a_world_save() {
     assert_eq!(best.apply_pos(world_pos - area.min), IVec3::new(2, 1, 2));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A placement read back from the alignment of a world area gives the
+/// placement again (what "Follow as a project" records).
+#[test]
+fn placement_comes_back_from_the_alignment() {
+    let bounds = BlockBox::new(IVec3::ZERO, IVec3::new(7, 4, 3));
+    for rotation in Rotation::ALL {
+        for mirror in [Mirror::None, Mirror::X, Mirror::Z] {
+            let placed = Transform::new(rotation, mirror, IVec3::new(-120, 64, 300));
+            let world = placed.apply_box(&bounds);
+            let area_min = world.min - IVec3::splat(4);
+            // What the page finds: capture (area coordinates) → schematic.
+            let inv = placed.inverse();
+            let found = Transform::new(inv.rotation, inv.mirror, inv.offset + inv.orient_pos(area_min));
+            let back = super::placement_of(&found, area_min);
+            for p in [IVec3::ZERO, IVec3::new(6, 3, 2), IVec3::new(3, 1, 0)] {
+                assert_eq!(back.apply_pos(p), placed.apply_pos(p), "{rotation:?} {mirror:?}");
+            }
+        }
+    }
+}

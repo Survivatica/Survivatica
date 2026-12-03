@@ -126,6 +126,8 @@ pub struct WorkLink {
     pub id: String,
     pub name: String,
     pub created_at: i64,
+    /// Last saved (ms since the epoch).
+    pub saved_at: i64,
     /// Leading steps already on disk as they are in memory.
     pub persisted: usize,
 }
@@ -271,6 +273,7 @@ impl Document {
                 id: work.id.clone(),
                 name: work.name.clone(),
                 created_at: work.created_at,
+                saved_at: work.saved_at,
                 persisted: steps.len(),
             }),
             steps,
@@ -700,7 +703,7 @@ mod tests {
         edit(&mut d, 5);
         edit(&mut d, 3);
         jump(&mut d, -1);
-        let link = WorkLink { id: "w".into(), name: "test".into(), created_at: 0, persisted: 0 };
+        let link = WorkLink { id: "w".into(), name: "test".into(), created_at: 0, saved_at: 0, persisted: 0 };
         d.work_files(&store, "w").write().unwrap();
         let (work, infos) = d.work_rows(&link, &item_totals(&d.base, d.structure()));
         assert_eq!(work.head, 2);

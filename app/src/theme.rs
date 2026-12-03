@@ -19,7 +19,7 @@ pub mod color {
     pub const TEXT_STRONG: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
     pub const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe9, 0xef);
     pub const TEXT_DIM: Color32 = Color32::from_rgb(0x95, 0x9e, 0xae);
-    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x63, 0x6b, 0x7a);
+    pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x7e, 0x86, 0x95);
     pub const ACCENT: Color32 = Color32::from_rgb(0x4a, 0xde, 0x80);
     pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x1f, 0x4d, 0x33);
     pub const WARNING: Color32 = Color32::from_rgb(0xf5, 0xb8, 0x4b);

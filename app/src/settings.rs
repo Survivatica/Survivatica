@@ -10,6 +10,8 @@ const MAX_RECENT: usize = 8;
 #[serde(default)]
 pub struct Settings {
     pub recent_files: Vec<PathBuf>,
+    /// When each recent file was last opened (ms since the epoch).
+    pub recent_opened: std::collections::BTreeMap<PathBuf, i64>,
     /// Client jar then resource packs (later ones override earlier ones).
     /// Empty = use the newest Minecraft installation found.
     pub resource_sources: Vec<PathBuf>,
@@ -41,6 +43,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             recent_files: Vec::new(),
+            recent_opened: Default::default(),
             resource_sources: Vec::new(),
             flat_colours: false,
             ambient_occlusion: 1.0,
@@ -80,8 +83,16 @@ impl Settings {
 
     pub fn push_recent(&mut self, path: PathBuf) {
         self.recent_files.retain(|p| p != &path);
+        self.recent_opened.insert(path.clone(), litestudio_store::now_ms());
         self.recent_files.insert(0, path);
         self.recent_files.truncate(MAX_RECENT);
+        let kept = &self.recent_files;
+        self.recent_opened.retain(|p, _| kept.contains(p));
+    }
+
+    pub fn forget_recent(&mut self, path: &std::path::Path) {
+        self.recent_files.retain(|p| p != path);
+        self.recent_opened.remove(path);
     }
 }
 

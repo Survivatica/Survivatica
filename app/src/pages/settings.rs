@@ -95,9 +95,49 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 
 const REPOSITORY: &str = "https://github.com/Survivatica/Survivatica";
 
+/// What the search finds: (section, setting title as shown, other words).
+const INDEX: &[(SettingsSection, &str, &str)] = &[
+    (SettingsSection::General, "Interface size", "zoom scale text bigger smaller"),
+    (SettingsSection::General, ".litematic files", "open double click file association default application"),
+    (SettingsSection::View, "Field of view", "fov camera angle"),
+    (SettingsSection::View, "Mouse sensitivity", "camera speed drag rotate"),
+    (SettingsSection::View, "Ambient occlusion", "shadows depth rendering"),
+    (SettingsSection::View, "Distance fog", "fog rendering far"),
+    (SettingsSection::Textures, "Blocks drawn with", "flat colors textures appearance graphics"),
+    (SettingsSection::Textures, "Another client", "jar minecraft version installation"),
+    (SettingsSection::Textures, "Download from Mojang", "minecraft version download client"),
+    (SettingsSection::Textures, "Resource packs", "pack zip textures"),
+    (SettingsSection::Data, "Location", "data folder works projects statistics privacy backup move"),
+    (SettingsSection::Data, "What it holds", "data works projects sessions statistics"),
+    (SettingsSection::Shortcuts, "Keyboard shortcuts", "keys hotkeys keyboard"),
+    (SettingsSection::About, "Check for updates at start-up", "update version new release"),
+];
+
+/// Settings matching `query` (every word found in the title, the other
+/// words or the section name).
+fn search(query: &str) -> Vec<(SettingsSection, &'static str)> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    INDEX
+        .iter()
+        .filter(|(section, title, more)| {
+            let hay = format!("{} {title} {more}", section.title()).to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .map(|(section, title, _)| (*section, *title))
+        .collect()
+}
+
+fn highlight_id() -> egui::Id {
+    egui::Id::unique("settings-highlight")
+}
+
 #[derive(Default)]
 pub struct SettingsPage {
     pub section: SettingsSection,
+    query: String,
     changed: bool,
     resources_changed: bool,
     version: String,
@@ -116,7 +156,11 @@ pub struct SettingsPage {
 
 /// One setting: title and explanation on the left, its control on the right.
 fn row(ui: &mut egui::Ui, title: &str, help: &str, control: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
+    // The setting just found with the search: marked for a moment.
+    let found = ui.ctx().data(|d| d.get_temp::<(String, f64)>(highlight_id()));
+    let now = ui.input(|i| i.time);
+    let lit = found.filter(|(t, at)| t == title && now - at < 2.5);
+    let response = ui.horizontal(|ui| {
         let text_width = (ui.available_width() - 300.0).max(220.0);
         ui.vertical(|ui| {
             ui.set_width(text_width);
@@ -127,6 +171,20 @@ fn row(ui: &mut egui::Ui, title: &str, help: &str, control: impl FnOnce(&mut egu
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
+    if let Some((_, at)) = lit {
+        let fade = (1.0 - (now - at) / 2.5).clamp(0.0, 1.0) as f32;
+        let rect = response.response.rect.expand(6.0);
+        ui.painter().rect_stroke(
+            rect,
+            8,
+            egui::Stroke::new(2.0, color::ACCENT.gamma_multiply(fade)),
+            egui::StrokeKind::Outside,
+        );
+        if now - at < 0.1 {
+            response.response.scroll_to_me(Some(Align::Center));
+        }
+        ui.ctx().request_repaint();
+    }
 }
 
 /// A titled group of rows, separated by thin lines.
@@ -168,6 +226,11 @@ impl Rows<'_> {
 }
 
 impl SettingsPage {
+    #[cfg(test)]
+    pub fn search_for_test(&mut self, query: &str) {
+        self.query = query.to_owned();
+    }
+
     /// View settings changed since the last call (FOV, sensitivity, scale…).
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
@@ -266,6 +329,35 @@ impl SettingsPage {
                     ui.label(RichText::new("Settings").size(20.0).strong());
                 });
                 ui.add_space(12.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .hint_text(format!("{}  Search settings", icons::MAGNIFYING_GLASS))
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(10.0);
+                if !self.query.trim().is_empty() {
+                    let found = search(&self.query);
+                    if found.is_empty() {
+                        ui.label(RichText::new("Nothing found").color(color::TEXT_FAINT));
+                    }
+                    for (section, title) in found {
+                        let mut text = egui::text::LayoutJob::default();
+                        let font = |size| egui::FontId::proportional(size);
+                        let style = |size, color| egui::TextFormat { font_id: font(size), color, ..Default::default() };
+                        text.append(title, 0.0, style(13.5, color::TEXT));
+                        text.append(&format!("\n{}", section.title()), 0.0, style(12.0, color::TEXT_FAINT));
+                        let b = egui::Button::new(text)
+                            .fill(egui::Color32::TRANSPARENT)
+                            .min_size(Vec2::new(ui.available_width(), 40.0));
+                        if ui.add(b).clicked() {
+                            self.section = section;
+                            self.query.clear();
+                            let at = ui.input(|i| i.time);
+                            ui.ctx().data_mut(|d| d.insert_temp(highlight_id(), (title.to_owned(), at)));
+                        }
+                    }
+                    return;
+                }
                 for s in SettingsSection::ALL {
                     let selected = self.section == s;
                     let fg = if selected { color::ACCENT } else { color::TEXT };
@@ -289,7 +381,23 @@ impl SettingsPage {
                 ui.add_space(36.0);
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - 36.0).min(860.0));
-                    ui.label(RichText::new(self.section.title()).size(24.0).strong());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(self.section.title()).size(24.0).strong());
+                        if matches!(
+                            self.section,
+                            SettingsSection::General | SettingsSection::View | SettingsSection::About
+                        ) {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .button(format!("{}  Reset to defaults", icons::ARROW_COUNTER_CLOCKWISE))
+                                    .on_hover_text("Only the settings of this section")
+                                    .clicked()
+                                {
+                                    self.reset(settings);
+                                }
+                            });
+                        }
+                    });
                     ui.add_space(14.0);
                     match self.section {
                         SettingsSection::General => self.general(ui, &ctx, settings),
@@ -304,6 +412,23 @@ impl SettingsPage {
             ui.add_space(24.0);
         });
         stay
+    }
+
+    /// Back to the defaults, for the settings of the section shown.
+    fn reset(&mut self, settings: &mut Settings) {
+        let d = Settings::default();
+        match self.section {
+            SettingsSection::General => settings.ui_scale = d.ui_scale,
+            SettingsSection::View => {
+                settings.fov_degrees = d.fov_degrees;
+                settings.mouse_sensitivity = d.mouse_sensitivity;
+                settings.ambient_occlusion = d.ambient_occlusion;
+                settings.fog = d.fog;
+            }
+            SettingsSection::About => settings.check_updates = d.check_updates,
+            _ => return,
+        }
+        self.changed = true;
     }
 
     fn general(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &mut Settings) {
@@ -625,5 +750,19 @@ fn shortcuts(ui: &mut egui::Ui) {
             );
         });
         ui.add_space(18.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_settings_by_any_word() {
+        assert_eq!(search("fov"), vec![(SettingsSection::View, "Field of view")]);
+        assert_eq!(search("  "), vec![]);
+        assert!(search("folder").iter().any(|(s, _)| *s == SettingsSection::Data));
+        assert!(search("minecraft version").iter().all(|(s, _)| *s == SettingsSection::Textures));
+        assert!(search("nothing like this").is_empty());
     }
 }

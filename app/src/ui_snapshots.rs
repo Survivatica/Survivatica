@@ -422,6 +422,9 @@ fn ui_snapshot_projects() {
     harness.set_size(egui::vec2(1500.0, 2000.0));
     harness.run_steps(4);
     save(&mut harness, "11b-project-dashboard-full");
+    harness.state_mut().projects_page_for_test().edit_first_session_for_test();
+    harness.run_steps(4);
+    save(&mut harness, "11c-session-edited-inline");
     harness.set_size(egui::vec2(1500.0, 920.0));
     harness.state_mut().projects_page_for_test().open_for_test(None, true);
     harness.run_steps(4);
@@ -473,4 +476,7 @@ fn ui_snapshot_settings() {
         harness.run_steps(4);
         save(&mut harness, &format!("20-settings-{i}-{name}"));
     }
+    harness.state_mut().settings_page_for_test().search_for_test("minecraft");
+    harness.run_steps(4);
+    save(&mut harness, "21-settings-search");
 }

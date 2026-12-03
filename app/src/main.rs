@@ -18,6 +18,7 @@ mod projects;
 mod resources;
 mod settings;
 mod theme;
+mod thumbnails;
 mod timefmt;
 mod tracker;
 #[cfg(test)]
