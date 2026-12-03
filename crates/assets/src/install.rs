@@ -17,7 +17,7 @@ const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manif
 pub struct Installation {
     pub jar: PathBuf,
     pub version: String,
-    /// Where it was found ("Minecraft Launcher", "Prism Launcher", "cache Survivatica"...).
+    /// Where it was found ("Minecraft Launcher", "Prism Launcher", "Survivatica cache"...).
     pub source: String,
 }
 
@@ -91,7 +91,7 @@ pub fn cached_clients() -> Vec<Installation> {
         .filter(|p| p.extension().is_some_and(|e| e == "jar"))
         .filter_map(|jar| {
             let version = jar.file_stem()?.to_string_lossy().into_owned();
-            Some(Installation { jar, version, source: "cache Survivatica".into() })
+            Some(Installation { jar, version, source: "Survivatica cache".into() })
         })
         .collect()
 }

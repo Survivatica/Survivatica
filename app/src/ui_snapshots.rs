@@ -67,7 +67,7 @@ fn synthetic_capture(base: &std::path::Path, out: &std::path::Path) {
 #[test]
 #[ignore = "writes images for manual review"]
 fn ui_snapshots() {
-    let sample = workspace().join("shématics/Temple Piramyde Final.litematic");
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
     let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1500.0, 920.0))
@@ -115,7 +115,7 @@ fn ui_snapshots() {
     harness.state_mut().replace_page_for_test().close_picker_for_test();
 
     let request = crate::locator::LocateRequest {
-        label: "mossy_cobblestone devient cobblestone".into(),
+        label: "mossy_cobblestone becomes cobblestone".into(),
         ids: vec!["minecraft:mossy_cobblestone".into()],
         mapping: Some(std::sync::Arc::new(
             [("minecraft:mossy_cobblestone".to_owned(), "minecraft:cobblestone".to_owned())].into(),
@@ -196,7 +196,7 @@ fn ui_snapshot_replace_rules() {
 }
 
 fn replace_rules_at(size: egui::Vec2, name: &str, all_materials: bool) {
-    let sample = workspace().join("shématics/Temple Piramyde Final.litematic");
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
     let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
     let mut harness = Harness::builder().with_size(size).wgpu().build_eframe(|cc| LitestudioApp::new(cc).unwrap());
     let ctx = harness.ctx.clone();

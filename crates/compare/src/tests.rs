@@ -163,7 +163,7 @@ fn compare_counts_on_a_tiny_case() {
 
     let rest = remaining_structure(&base, &c, true);
     assert_eq!(rest.block_count(), 2);
-    assert!(rest.metadata.name.ends_with("(reste à construire)"));
+    assert!(rest.metadata.name.ends_with("(left to build)"));
 }
 
 #[test]
@@ -204,8 +204,7 @@ fn cancel_returns_nothing() {
 
 #[test]
 fn pyramid_sample_with_rotation_mirror_and_offset() {
-    let path =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shématics/Temple Piramyde Final.litematic");
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/Pyramid Temple.litematic");
     if !path.exists() {
         eprintln!("sample missing, skipping");
         return;

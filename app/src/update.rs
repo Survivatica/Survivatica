@@ -69,7 +69,7 @@ pub fn check() -> Result<Option<Release>, String> {
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "Survivatica-updater")
         .call()
-        .map_err(|e| format!("vérification des mises à jour impossible : {e}"))?;
+        .map_err(|e| format!("couldn't check for updates: {e}"))?;
     let text = resp.body_mut().read_to_string().map_err(|e| e.to_string())?;
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     Ok(release_from(&json).filter(|r| is_newer(&r.version, CURRENT)))
@@ -105,13 +105,13 @@ pub fn install(release: &Release, cancel: &AtomicBool, progress: &dyn Fn(f32)) -
 
 fn download(release: &Release, part: &Path, cancel: &AtomicBool, progress: &dyn Fn(f32)) -> Result<(), String> {
     if release.size > MAX_SIZE {
-        return Err("fichier de mise à jour anormalement gros".into());
+        return Err("update file is abnormally large".into());
     }
     let resp = litestudio_assets::install::http_agent()
         .get(&release.url)
         .header("User-Agent", "Survivatica-updater")
         .call()
-        .map_err(|e| format!("téléchargement impossible : {e}"))?;
+        .map_err(|e| format!("download failed: {e}"))?;
     let mut reader = resp.into_body().into_reader();
     let mut file = std::fs::File::create(part).map_err(|e| denied(part, &e))?;
     let mut hasher = Sha256::new();
@@ -119,15 +119,15 @@ fn download(release: &Release, part: &Path, cancel: &AtomicBool, progress: &dyn 
     let mut done = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("mise à jour annulée".into());
+            return Err("update cancelled".into());
         }
-        let n = reader.read(&mut buf).map_err(|e| format!("téléchargement interrompu : {e}"))?;
+        let n = reader.read(&mut buf).map_err(|e| format!("download interrupted: {e}"))?;
         if n == 0 {
             break;
         }
         done += n as u64;
         if done > MAX_SIZE || (release.size > 0 && done > release.size) {
-            return Err("le fichier reçu est plus gros qu'annoncé".into());
+            return Err("the received file is larger than announced".into());
         }
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
@@ -137,12 +137,12 @@ fn download(release: &Release, part: &Path, cancel: &AtomicBool, progress: &dyn 
     }
     file.sync_all().map_err(|e| e.to_string())?;
     if release.size > 0 && done != release.size {
-        return Err("téléchargement incomplet".into());
+        return Err("incomplete download".into());
     }
     if let Some(expected) = &release.sha256 {
         let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if &got != expected {
-            return Err("le fichier téléchargé ne correspond pas à l'empreinte publiée".into());
+            return Err("the downloaded file doesn't match the published checksum".into());
         }
     }
     Ok(())
@@ -168,10 +168,7 @@ fn swap(exe: &Path, part: &Path) -> Result<(), String> {
 }
 
 fn denied(path: &Path, e: &std::io::Error) -> String {
-    format!(
-        "impossible de remplacer {} ({e}) : télécharge la nouvelle version depuis la page de la release",
-        path.display()
-    )
+    format!("couldn't replace {} ({e}): download the new version from the release page", path.display())
 }
 
 /// Start the new executable (same arguments), for the caller to then quit.

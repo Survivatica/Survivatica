@@ -274,7 +274,7 @@ impl Grid {
 }
 
 fn check(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) { Err("analyse annulée".into()) } else { Ok(()) }
+    if cancel.load(Ordering::Relaxed) { Err("analysis cancelled".into()) } else { Ok(()) }
 }
 
 /// Find the blocks of `s` that can go (see the crate docs). Out-of-range
@@ -288,7 +288,7 @@ pub fn analyse(s: &Structure, cfg: &Config, cancel: &AtomicBool) -> Result<Analy
     };
     // Sizes in i64: corners far apart could overflow i32.
     let size = bounds.max.as_i64vec3() - bounds.min.as_i64vec3();
-    let too_big = || format!("schematic trop grande pour l'analyse ({} × {} × {} blocs)", size.x, size.y, size.z);
+    let too_big = || format!("schematic too large to analyze ({} × {} × {} blocks)", size.x, size.y, size.z);
     if size.min_element() <= 0 {
         return Ok(Analysis { remove: vec![false; s.positions.len()], ..Analysis::default() });
     }

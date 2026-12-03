@@ -184,8 +184,7 @@ pub fn remaining_structure(base: &Structure, cmp: &Comparison, include_wrong: bo
         v.iter().filter(|t| kept.contains(&pos_key(t.pos))).cloned().collect()
     };
     let mut metadata = base.metadata.clone();
-    metadata.name =
-        format!("{} (reste à construire)", if metadata.name.is_empty() { "Schematic" } else { &metadata.name });
+    metadata.name = format!("{} (left to build)", if metadata.name.is_empty() { "Schematic" } else { &metadata.name });
     Structure {
         palette,
         positions,

@@ -288,7 +288,7 @@ fn applying_a_plan_keeps_blocks_and_metadata() {
     use litestudio_materials::BlockCatalog;
     use litestudio_schematic::{BlockState, Litematic, Structure};
 
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../shématics/Temple Piramyde Final.litematic");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/Pyramid Temple.litematic");
     let Ok(lit) = Litematic::read(path) else { return };
     let mut s = Structure::from_litematic(&lit).unwrap();
     let mut counts = std::collections::BTreeMap::<String, u64>::new();
