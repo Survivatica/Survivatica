@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align, Layout, RichText};
 
 use crate::jobs::Job;
+use crate::library::Library;
 use crate::resources::{Resources, Status};
 use crate::settings::Settings;
 use crate::theme::{self, color};
@@ -18,6 +19,9 @@ pub struct SettingsWindow {
     version: String,
     pick_client: Option<Job<Option<PathBuf>>>,
     pick_pack: Option<Job<Option<PathBuf>>>,
+    pick_data: Option<Job<Option<PathBuf>>>,
+    /// New data folder asked for (`None` inside: back to the default).
+    data_request: Option<Option<PathBuf>>,
     check_updates_now: bool,
 }
 
@@ -37,6 +41,11 @@ impl SettingsWindow {
         std::mem::take(&mut self.check_updates_now)
     }
 
+    /// Another data folder was chosen.
+    pub fn take_data_request(&mut self) -> Option<Option<PathBuf>> {
+        self.data_request.take()
+    }
+
     fn set_client(&mut self, settings: &mut Settings, jar: PathBuf) {
         let packs: Vec<PathBuf> = settings.resource_sources.iter().skip(1).cloned().collect();
         settings.resource_sources = std::iter::once(jar).chain(packs).collect();
@@ -44,7 +53,13 @@ impl SettingsWindow {
         self.resources_changed = true;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings, resources: &mut Resources) {
+    pub fn show(&mut self, ctx: &egui::Context, settings: &mut Settings, resources: &mut Resources, library: &Library) {
+        if let Some(r) = self.pick_data.as_mut().and_then(Job::poll) {
+            self.pick_data = None;
+            if let Ok(Some(path)) = r {
+                self.data_request = Some(Some(path));
+            }
+        }
         // A dialog that returned (chosen, cancelled or failed) is done: forget
         // it, or its button would stay disabled.
         if let Some(r) = self.pick_client.as_mut().and_then(Job::poll) {
@@ -80,10 +95,60 @@ impl SettingsWindow {
                     ui.add_space(12.0);
                     self.rendering(ui, settings);
                     ui.add_space(12.0);
+                    self.data_folder(ui, ctx, settings, library);
+                    ui.add_space(12.0);
                     self.about(ui, settings);
                 });
             });
         self.open = open;
+    }
+
+    fn data_folder(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &Settings, library: &Library) {
+        theme::section_title(ui, icons::FOLDER, "Data folder");
+        theme::card(ui, |ui| {
+            ui.label(
+                RichText::new("Saved works, projects and statistics. Everything stays on this computer.")
+                    .color(color::TEXT_DIM),
+            );
+            ui.add_space(4.0);
+            match (library.root(), &library.error) {
+                (Some(root), _) => {
+                    ui.label(RichText::new(root.display().to_string()).monospace().size(12.5));
+                }
+                (None, Some(e)) => {
+                    ui.label(RichText::new(e).color(color::ERROR));
+                }
+                (None, None) => {}
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        self.pick_data.is_none(),
+                        egui::Button::new(format!("{}  Change…", icons::FOLDER_OPEN)),
+                    )
+                    .on_hover_text(
+                        "Your data is copied to the new folder unless it already holds some (the old folder is kept)",
+                    )
+                    .clicked()
+                {
+                    self.pick_data = Some(dialogs::pick_folder(ctx));
+                }
+                if let Some(root) = library.root()
+                    && ui
+                        .button(format!("{}  Show", icons::ARROW_SQUARE_OUT))
+                        .on_hover_text("Open it in the file manager")
+                        .clicked()
+                {
+                    crate::library::reveal(root);
+                }
+                if settings.data_dir.is_some()
+                    && ui.button("Default").on_hover_text(crate::library::default_dir().display().to_string()).clicked()
+                {
+                    self.data_request = Some(None);
+                }
+            });
+        });
     }
 
     fn textures(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &mut Settings, resources: &mut Resources) {

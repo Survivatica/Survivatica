@@ -32,7 +32,7 @@ The left rail follows the order you work in.
 | 🧊 | **Inspect** | The build in 3D, its size, its blocks **by type**. Click a type to show only it, 🗑 to delete it in one click. |
 | 🧹 | **Clean up** | Remove what nobody will see (buried terrain, dark caves, the core of solid walls), everything below or above a height, or whole block types (all the water…). |
 | 🔁 | **Replace** | Fewer block types to farm: variants, material families, rare blocks, keeping shapes, orientations and block data. |
-| 🏁 | **Progress** | Compare with a capture of your survival world and keep only what's left to build. |
+| 🏁 | **Progress** | Follow the build straight from your world save (live), or from a Litematica capture: what's built, what's left, what's wrong. |
 | ✂️ | **Split** | Regions that fit in 64, 27 or 1 shulker(s), **walkable**, in build order, each with its list of materials. |
 
 ## The tools
@@ -82,6 +82,12 @@ Functional blocks (chests, redstone, furnaces, shulkers…), plants and special 
 <img src="docs/screenshots/progress.png" alt="Progress: the capture aligned and the percentage built" width="900">
 
 Load a Litematica capture of what's already built in survival (or drop it on the window): Survivatica **aligns it on its own** (offset, rotation, mirror) and shows the position found with how reliable it is. Other positions only show up when they are almost as good (symmetric builds). Then: percentage built, blocks left, wrong blocks outlined in red, and "Keep only what's left" to split what remains.
+
+**From the world save.** Pick the world (the ones of the Minecraft Launcher, Prism, MultiMC, Modrinth and CurseForge are listed, or browse / drop the folder), say roughly where the build is — or let Survivatica take the position of your **Litematica placement** — and it reads that area of the save, aligns it and compares. **Refresh** reads only what the game saved since; **Live** checks every few seconds by itself. The game writes a changed chunk within about 10 seconds; opening the pause menu (singleplayer) saves everything at once.
+
+The world is only ever **read**: nothing is created, written, locked or deleted in its folder (`session.lock` included), files are opened in shared read mode so the game keeps saving normally, and a chunk caught while the game is writing it is simply read again. Worlds from 1.13 to 26.x are supported (all region compressions, including LZ4).
+
+Three views: **Built**, **Everything** (blocks still to place tinted blue) and **Left to build**, with or without the wrong blocks outlined in red. A session summary shows the blocks placed since you started, the pace and the time left at that pace; every reading is also recorded locally in `stats/progress.jsonl` in Survivatica's data folder, for future statistics (nothing is sent anywhere).
 
 ### ✂️ Survival split
 
@@ -169,6 +175,7 @@ crates/
   prune/                  smart clean-up: virtual ground, visible air and light, skin, safeguards
   substitute/             smart replacement: families, variants, shapes, rare blocks
   compare/                capture/base alignment (Hough voting over 8 orientations), what's left
+  world/                  read-only world saves: region files, chunks (1.13 → 26.x), live areas, Litematica placements
   split/                  sector split, build order, islands, export, verification
   assets/                 Minecraft resources: blockstates, models, textures, tints, icons, logo
   mesh/                   32³ chunks, baked models, meshing (hidden faces, merging, AO)

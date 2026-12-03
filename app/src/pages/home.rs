@@ -4,7 +4,7 @@ use eframe::egui::{self, Align, Layout, RichText, Sense, Vec2};
 
 use super::{Action, Page, PageContext};
 use crate::icons;
-use crate::theme::{self, color};
+use crate::theme::{self, color, format_count};
 
 pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -35,6 +35,7 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 textures(ui, cx);
                 ui.add_space(20.0);
+                saved_works(ui, cx);
                 recent_files(ui, cx);
                 ui.add_space(20.0);
                 features(ui);
@@ -73,6 +74,87 @@ fn textures(ui: &mut egui::Ui, cx: &mut PageContext) {
     });
 }
 
+/// Works saved in the data folder, most recent first.
+fn saved_works(ui: &mut egui::Ui, cx: &mut PageContext) {
+    if cx.library.works.is_empty() {
+        return;
+    }
+    theme::section_title(ui, icons::FOLDER, "Saved works");
+    for w in &cx.library.works {
+        let open = cx.doc.and_then(|d| d.work.as_ref()).is_some_and(|l| l.id == w.id);
+        let resp = row_frame()
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(theme::icon(icons::FOLDER, 22.0).color(color::INFO));
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&w.name).strong());
+                            if open {
+                                theme::badge(ui, "open", color::ACCENT);
+                            }
+                        });
+                        let edits = match w.head {
+                            0 => "no edits".to_owned(),
+                            1 => "1 edit".to_owned(),
+                            n => format!("{n} edits"),
+                        };
+                        let delta = w.blocks as i64 - w.base_blocks as i64;
+                        let change = if delta == 0 {
+                            String::new()
+                        } else {
+                            format!(" ({}{})", if delta < 0 { "−" } else { "+" }, format_count(delta.unsigned_abs()))
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{edits} · {} blocks{change} · saved {}",
+                                format_count(w.blocks),
+                                crate::timefmt::ago(w.saved_at)
+                            ))
+                            .color(color::TEXT_FAINT)
+                            .size(12.0),
+                        )
+                        .on_hover_text(format!(
+                            "From {}\nSaved {}",
+                            w.source_path.display(),
+                            crate::timefmt::date_time(w.saved_at)
+                        ));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.menu_button(theme::icon(icons::DOTS_THREE, 16.0), |ui| {
+                            ui.label(RichText::new("Delete this work and its history?").color(color::TEXT_DIM));
+                            let delete = egui::Button::new(
+                                RichText::new(format!("{}  Delete permanently", icons::TRASH)).color(color::ERROR),
+                            );
+                            if ui.add_enabled(!open, delete).on_disabled_hover_text("Close it first").clicked() {
+                                cx.actions.push(Action::DeleteWork(w.id.clone()));
+                                ui.close();
+                            }
+                        });
+                    });
+                });
+            })
+            .response
+            .interact(Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() && !open {
+            cx.actions.push(Action::OpenWork(w.id.clone()));
+        }
+        ui.add_space(6.0);
+    }
+    ui.add_space(14.0);
+}
+
+fn row_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(color::CARD)
+        .stroke(egui::Stroke::new(1.0, color::BORDER))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(14, 10))
+}
+
 fn recent_files(ui: &mut egui::Ui, cx: &mut PageContext) {
     theme::section_title(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Recent files");
     if cx.settings.recent_files.is_empty() {
@@ -86,12 +168,7 @@ fn recent_files(ui: &mut egui::Ui, cx: &mut PageContext) {
         let exists = path.exists();
         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-        let frame = egui::Frame::new()
-            .fill(color::CARD)
-            .stroke(egui::Stroke::new(1.0, color::BORDER))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(14, 10));
-        let resp = frame
+        let resp = row_frame()
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -156,8 +233,8 @@ fn features(ui: &mut egui::Ui) {
         ),
         (
             icons::FLOPPY_DISK,
-            "6. Export",
-            "Every change can be undone (Ctrl+Z); export the edited schematic (Ctrl+S) or the split regions.",
+            "6. Save & export",
+            "Every change can be undone (Ctrl+Z). Save your work with its history (Ctrl+S), export the schematic (Ctrl+E) or the split regions.",
         ),
     ];
     for row in steps.chunks(2) {

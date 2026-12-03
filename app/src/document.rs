@@ -1,5 +1,6 @@
 //! An opened schematic: its current content, the derived 3D view, and the
-//! edit history.
+//! edit history — every step as a compact diff (what gets saved with the
+//! work), the last ones also as whole structures for instant undo.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use litestudio_assets::ResourcePacks;
 use litestudio_mesh::{RenderPalette, VoxelWorld};
-use litestudio_schematic::{BlockBox, Litematic, Structure};
+use litestudio_schematic::{BlockBox, Litematic, Structure, StructureDiff};
+use litestudio_store::{StepInfo, StepSummary, WorkInfo};
 
 use crate::jobs::JobHandle;
 
@@ -34,14 +36,29 @@ pub struct DocView {
 
 impl DocView {
     pub fn build(structure: Arc<Structure>, packs: Option<&ResourcePacks>, resources: u64) -> Result<Self, String> {
+        Self::build_tinted(structure, packs, resources, None)
+    }
+
+    /// Like [`DocView::build`], with the palette entries from `tint.0` on
+    /// drawn tinted by `tint.1` (sRGB), e.g. blocks not built yet.
+    pub fn build_tinted(
+        structure: Arc<Structure>,
+        packs: Option<&ResourcePacks>,
+        resources: u64,
+        tint: Option<(u32, [u8; 3])>,
+    ) -> Result<Self, String> {
         if structure.palette.len() > usize::from(u16::MAX) {
             return Err("palette too large for the viewer (more than 65,535 states)".into());
         }
         let world = VoxelWorld::from_structure(&structure);
-        let palette = match packs {
-            Some(p) => RenderPalette::new(&structure.palette, litestudio_assets::bake_palette(p, &structure.palette)),
-            None => RenderPalette::flat(&structure.palette),
+        let mut baked = match packs {
+            Some(p) => litestudio_assets::bake_palette(p, &structure.palette),
+            None => litestudio_mesh::appearance::flat_palette(&structure.palette),
         };
+        if let Some((from, color)) = tint {
+            baked.tint_entries(from as usize, color);
+        }
+        let palette = RenderPalette::new(&structure.palette, baked);
         let mut counts = vec![0u64; structure.palette.len()];
         for &s in &structure.states {
             counts[s as usize] += 1;
@@ -70,6 +87,49 @@ struct Snapshot {
     structure: Arc<Structure>,
 }
 
+/// One edit, as saved with the work.
+#[derive(Clone)]
+pub struct Step {
+    /// `seq` is its position in the history once saved.
+    pub info: StepInfo,
+    pub diff: Arc<StructureDiff>,
+}
+
+impl Step {
+    /// The edit turning `old` into `new` (in the background: it compares every block).
+    pub fn compute(label: String, kind: &str, old: &Structure, new: &Structure) -> Self {
+        let diff = StructureDiff::between(old, new);
+        let s = diff.summary(old);
+        let summary = StepSummary {
+            removed: s.removed,
+            added: s.added,
+            changed: s.changed.into_iter().map(|((a, b), n)| (a, b, n)).collect(),
+        };
+        Self {
+            info: StepInfo {
+                seq: 0,
+                label,
+                kind: kind.to_owned(),
+                created_at: litestudio_store::now_ms(),
+                blocks_before: old.block_count() as u64,
+                blocks_after: new.block_count() as u64,
+                summary,
+            },
+            diff: Arc::new(diff),
+        }
+    }
+}
+
+/// The saved work this document is.
+#[derive(Debug, Clone)]
+pub struct WorkLink {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    /// Leading steps already on disk as they are in memory.
+    pub persisted: usize,
+}
+
 pub struct Document {
     /// Unique per opened file: background results carry it, so a result
     /// computed for one document is never applied to another.
@@ -85,6 +145,12 @@ pub struct Document {
     saved: Arc<Structure>,
     /// Blocks when the file was opened.
     pub opened_blocks: usize,
+    /// Content as opened, before any step.
+    pub base: Arc<Structure>,
+    /// The whole history (done, then undone); `head` steps are applied.
+    steps: Vec<Step>,
+    head: usize,
+    pub work: Option<WorkLink>,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
 }
@@ -123,16 +189,105 @@ impl Document {
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             opened_blocks: structure.block_count(),
-            saved: structure,
+            saved: structure.clone(),
+            base: structure,
             path: path.to_owned(),
             regions,
             view,
             preview: None,
             load_time: t.elapsed(),
             revision: 0,
+            steps: Vec::new(),
+            head: 0,
+            work: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
         })
+    }
+
+    /// Open a saved work: its base file, then every step replayed. Undo and
+    /// redo work as before saving.
+    pub fn load_work(
+        work: &WorkInfo,
+        infos: Vec<StepInfo>,
+        base_path: &Path,
+        step_paths: &[PathBuf],
+        packs: Option<&ResourcePacks>,
+        resources: u64,
+        job: &JobHandle,
+    ) -> Result<Self, String> {
+        let t = Instant::now();
+        let lit = Litematic::read(base_path).map_err(|e| format!("couldn't read the saved work: {e}"))?;
+        let regions = lit
+            .regions
+            .iter()
+            .map(|r| SourceRegion { name: r.name.clone(), bounds: r.bounds(), blocks: r.non_air_count() })
+            .collect();
+        let base = Arc::new(Structure::from_litematic(&lit).map_err(|e| e.to_string())?);
+        drop(lit);
+        let n = infos.len().min(step_paths.len());
+        let head = (work.head as usize).min(n);
+        let mut steps = Vec::with_capacity(n);
+        let mut undo = VecDeque::new();
+        let mut redo_forward = Vec::new();
+        let mut current = base.clone();
+        let mut cur = base.clone();
+        for (k, (info, path)) in infos.into_iter().zip(step_paths).enumerate() {
+            if job.is_cancelled() {
+                return Err("loading cancelled".into());
+            }
+            job.set_progress(0.1 + 0.7 * k as f32 / n.max(1) as f32);
+            let (_, nbt) = litestudio_schematic::nbt::read_file(path)
+                .map_err(|e| format!("history step {} is unreadable: {e}", k + 1))?;
+            let diff = StructureDiff::from_nbt(&nbt).map_err(|e| format!("history step {}: {e}", k + 1))?;
+            let next = Arc::new(diff.apply(&cur).map_err(|e| format!("history step {}: {e}", k + 1))?);
+            if k < head {
+                push_bounded(&mut undo, Snapshot { label: info.label.clone(), structure: cur.clone() });
+                if k + 1 == head {
+                    current = next.clone();
+                }
+            } else {
+                redo_forward.push(Snapshot { label: info.label.clone(), structure: next.clone() });
+            }
+            steps.push(Step { info, diff: Arc::new(diff) });
+            cur = next;
+        }
+        redo_forward.reverse();
+        let view = DocView::build(current.clone(), packs, resources)?;
+        job.set_progress(1.0);
+        Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            opened_blocks: base.block_count(),
+            saved: current,
+            base,
+            path: work.source_path.clone(),
+            regions,
+            view,
+            preview: None,
+            load_time: t.elapsed(),
+            revision: 0,
+            head,
+            work: Some(WorkLink {
+                id: work.id.clone(),
+                name: work.name.clone(),
+                created_at: work.created_at,
+                persisted: steps.len(),
+            }),
+            steps,
+            undo,
+            redo: redo_forward,
+        })
+    }
+
+    /// Every step (done, then undone) and how many are done.
+    pub fn steps(&self) -> (&[Step], usize) {
+        (&self.steps, self.head)
+    }
+
+    /// The work was saved with `structure` shown (it may have changed since).
+    pub fn mark_work_saved(&mut self, link: WorkLink, structure: Arc<Structure>) {
+        self.work = Some(link);
+        self.saved = structure;
     }
 
     pub fn structure(&self) -> &Arc<Structure> {
@@ -170,16 +325,19 @@ impl Document {
         self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// Record the current content under `label` and switch to `view`.
-    pub fn commit(&mut self, label: impl Into<String>, view: DocView) {
-        self.undo.push_back(Snapshot { label: label.into(), structure: self.view.structure.clone() });
-        let mut bytes: usize = self.undo.iter().map(|s| approx_bytes(&s.structure)).sum();
-        while self.undo.len() > 1 && (self.undo.len() > MAX_HISTORY || bytes > MAX_HISTORY_BYTES) {
-            if let Some(old) = self.undo.pop_front() {
-                bytes -= approx_bytes(&old.structure);
-            }
-        }
+    /// Apply `step` (computed from the current content) and switch to `view`.
+    pub fn commit(&mut self, step: Step, view: DocView) {
+        push_bounded(
+            &mut self.undo,
+            Snapshot { label: step.info.label.clone(), structure: self.view.structure.clone() },
+        );
         self.redo.clear();
+        self.steps.truncate(self.head);
+        if let Some(w) = &mut self.work {
+            w.persisted = w.persisted.min(self.head);
+        }
+        self.steps.push(step);
+        self.head += 1;
         self.set_view(view);
     }
 
@@ -238,8 +396,93 @@ impl Document {
                 Some(s) => current = s,
                 None => return,
             }
+            self.head = if steps < 0 { self.head.saturating_sub(1) } else { (self.head + 1).min(self.steps.len()) };
         }
         self.set_view(view);
+    }
+}
+
+/// Files to write to save a work: taken on the UI thread, written in the
+/// background, then the database rows are recorded.
+pub struct WorkFiles {
+    /// The schematic as opened (only the first time).
+    pub base: Option<(Arc<Structure>, Vec<String>, PathBuf)>,
+    /// Steps not on disk yet: (file, diff).
+    pub steps: Vec<(PathBuf, Arc<StructureDiff>)>,
+    pub steps_dir: PathBuf,
+    /// Step files beyond this count are left from an older history: removed.
+    pub keep: usize,
+}
+
+impl WorkFiles {
+    pub fn write(&self) -> Result<(), String> {
+        let err = |what: &str, e: &dyn std::fmt::Display| format!("couldn't save the work ({what}): {e}");
+        std::fs::create_dir_all(&self.steps_dir).map_err(|e| err("folder", &e))?;
+        if let Some((structure, names, path)) = &self.base {
+            write_litematic(structure, names, path.clone(), false).map_err(|e| err("schematic", &e))?;
+        }
+        for (path, diff) in &self.steps {
+            // Written aside then renamed: a step file is whole or absent.
+            let tmp = path.with_extension("tmp");
+            litestudio_schematic::nbt::write_file(&tmp, &diff.to_nbt(), litestudio_schematic::nbt::Compression::Gzip)
+                .map_err(|e| err("history", &e))?;
+            std::fs::rename(&tmp, path).map_err(|e| err("history", &e))?;
+        }
+        for entry in std::fs::read_dir(&self.steps_dir).map_err(|e| err("folder", &e))?.flatten() {
+            let name = entry.file_name();
+            let seq = name.to_string_lossy().strip_suffix(".nbt").and_then(|n| n.parse::<usize>().ok());
+            if seq.is_some_and(|s| s > self.keep) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Document {
+    /// What to write to save this document as work `id` in `store`'s folder.
+    pub fn work_files(&self, store: &litestudio_store::Store, id: &str) -> WorkFiles {
+        let persisted = self.work.as_ref().filter(|w| w.id == id).map_or(0, |w| w.persisted);
+        let base = self.work.is_none().then(|| {
+            let names = self.regions.iter().map(|r| r.name.clone()).collect();
+            (self.base.clone(), names, store.base_path(id))
+        });
+        WorkFiles {
+            base,
+            steps: (persisted..self.steps.len())
+                .map(|i| (store.step_path(id, i as u32 + 1), self.steps[i].diff.clone()))
+                .collect(),
+            steps_dir: store.work_dir(id).join("steps"),
+            keep: self.steps.len(),
+        }
+    }
+
+    /// The database rows of this document saved as `link`.
+    pub fn work_rows(&self, link: &WorkLink) -> (WorkInfo, Vec<StepInfo>) {
+        let work = WorkInfo {
+            id: link.id.clone(),
+            name: link.name.clone(),
+            source_path: self.path.clone(),
+            created_at: link.created_at,
+            saved_at: litestudio_store::now_ms(),
+            head: self.head as u32,
+            base_blocks: self.base.block_count() as u64,
+            blocks: self.structure().block_count() as u64,
+        };
+        let steps =
+            self.steps.iter().enumerate().map(|(i, s)| StepInfo { seq: i as u32 + 1, ..s.info.clone() }).collect();
+        (work, steps)
+    }
+}
+
+/// Add an undo snapshot, dropping the oldest ones beyond the limits.
+fn push_bounded(undo: &mut VecDeque<Snapshot>, snapshot: Snapshot) {
+    undo.push_back(snapshot);
+    let mut bytes: usize = undo.iter().map(|s| approx_bytes(&s.structure)).sum();
+    while undo.len() > 1 && (undo.len() > MAX_HISTORY || bytes > MAX_HISTORY_BYTES) {
+        if let Some(old) = undo.pop_front() {
+            bytes -= approx_bytes(&old.structure);
+        }
     }
 }
 
@@ -252,9 +495,24 @@ pub fn with_litematic_extension(path: PathBuf) -> PathBuf {
 /// (named `names`), stamping the modification time when `touch` is set.
 /// Returns the path actually written.
 pub fn write_litematic(structure: &Structure, names: &[String], path: PathBuf, touch: bool) -> Result<PathBuf, String> {
+    write_litematic_stamped(structure, names, path, touch, None)
+}
+
+/// Like [`write_litematic`], recording a project id in the metadata (to
+/// recognise the file when it is placed in a world).
+pub fn write_litematic_stamped(
+    structure: &Structure,
+    names: &[String],
+    path: PathBuf,
+    touch: bool,
+    project: Option<&str>,
+) -> Result<PathBuf, String> {
     let path = with_litematic_extension(path);
     let regions = structure.source_output_regions(names);
     let mut meta = structure.metadata.clone();
+    if let Some(id) = project {
+        meta.extra.insert(crate::projects::METADATA_KEY.into(), litestudio_schematic::nbt::Tag::String(id.into()));
+    }
     if touch {
         meta.time_modified =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
@@ -319,7 +577,11 @@ mod tests {
             load_time: Duration::ZERO,
             revision: 0,
             opened_blocks: s.block_count(),
-            saved: s,
+            saved: s.clone(),
+            base: s,
+            steps: Vec::new(),
+            head: 0,
+            work: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
         }
@@ -343,7 +605,9 @@ mod tests {
     }
 
     fn edit(d: &mut Document, n: i32) {
-        d.commit(format!("{n}"), DocView::build(Arc::new(structure(n)), None, 0).unwrap());
+        let new = Arc::new(structure(n));
+        let step = Step::compute(format!("{n}"), "test", d.structure(), &new);
+        d.commit(step, DocView::build(new, None, 0).unwrap());
     }
 
     fn jump(d: &mut Document, steps: isize) {
@@ -367,6 +631,61 @@ mod tests {
         assert_eq!(d.history().collect::<Vec<_>>(), ["8", "5"]);
         assert!(d.jump_target(2).is_none(), "only one step left to redo");
         assert_eq!(d.opened_blocks, 10);
+    }
+
+    #[test]
+    fn history_follows_undo_redo_and_new_edits() {
+        let mut d = doc(10);
+        edit(&mut d, 8);
+        edit(&mut d, 5);
+        assert_eq!(d.steps().0.len(), 2);
+        jump(&mut d, -1);
+        assert_eq!(d.steps().1, 1);
+        assert_eq!(d.steps().0.len(), 2, "undone steps stay until a new edit");
+        edit(&mut d, 2);
+        let (steps, head) = d.steps();
+        assert_eq!((steps.len(), head), (2, 2));
+        assert_eq!(steps[1].info.label, "2");
+        assert_eq!(steps[1].info.summary.removed.get("minecraft:stone"), Some(&6));
+    }
+
+    #[test]
+    fn saved_work_reopens_with_its_history() {
+        let dir = std::env::temp_dir().join(format!("survivatica-doc-{}", litestudio_store::new_id()));
+        let store = litestudio_store::Store::open(&dir).unwrap();
+        let mut d = doc(10);
+        edit(&mut d, 8);
+        edit(&mut d, 5);
+        edit(&mut d, 3);
+        jump(&mut d, -1);
+        let link = WorkLink { id: "w".into(), name: "test".into(), created_at: 0, persisted: 0 };
+        d.work_files(&store, "w").write().unwrap();
+        let (work, infos) = d.work_rows(&link);
+        assert_eq!(work.head, 2);
+        let paths: Vec<PathBuf> = infos.iter().map(|s| store.step_path("w", s.seq)).collect();
+        let ctx = eframe::egui::Context::default();
+        let base = store.base_path("w");
+        let mut job = crate::jobs::Job::spawn("load", &ctx, move |job| {
+            Document::load_work(&work, infos, &base, &paths, None, 0, job)
+        });
+        let loaded = loop {
+            if let Some(r) = job.poll() {
+                break r.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(loaded.structure().block_count(), 5);
+        assert!(!loaded.is_dirty());
+        assert_eq!(loaded.history().collect::<Vec<_>>(), ["8", "5"]);
+        assert_eq!(loaded.redo_history().collect::<Vec<_>>(), ["3"]);
+        assert_eq!(loaded.steps().0.len(), 3);
+        let mut loaded = loaded;
+        jump(&mut loaded, 1);
+        assert_eq!(loaded.structure().block_count(), 3);
+        jump(&mut loaded, -3);
+        assert_eq!(loaded.structure().block_count(), 10);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

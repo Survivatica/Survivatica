@@ -13,12 +13,14 @@
 pub mod bits;
 mod block;
 mod bounds;
+mod diff;
 mod edit;
 mod litematic;
 mod structure;
 
 pub use block::BlockState;
 pub use bounds::BlockBox;
+pub use diff::{DiffSummary, Extras, StructureDiff};
 pub use edit::EditReport;
 pub use litematic::{DEFAULT_SUB_VERSION, DEFAULT_VERSION, Litematic, MAX_REGION_VOLUME, Metadata, Region};
 pub use structure::{COORD_LIMIT, OutputRegion, Placed, Structure};
