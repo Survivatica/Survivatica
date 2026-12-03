@@ -33,6 +33,21 @@ fn ago_from(ms: i64, now: i64) -> String {
     }
 }
 
+/// `45 s`, `12 min`, `3 h 05`, `2 d 4 h`.
+pub fn duration(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    let (d, h, m) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
+    if d > 0 {
+        format!("{d} d {h} h")
+    } else if h > 0 {
+        format!("{h} h {m:02}")
+    } else if m > 0 {
+        format!("{m} min")
+    } else {
+        format!("{s} s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +59,9 @@ mod tests {
         assert_eq!(ago_from(now - 5 * 60_000, now), "5 min ago");
         assert_eq!(ago_from(now - 3 * 3_600_000, now), "3 h ago");
         assert_eq!(ago_from(now - 30 * 3_600_000, now), "yesterday");
+        assert_eq!(duration(45_000), "45 s");
+        assert_eq!(duration(12 * 60_000), "12 min");
+        assert_eq!(duration(3 * 3_600_000 + 5 * 60_000), "3 h 05");
+        assert_eq!(duration(50 * 3_600_000), "2 d 2 h");
     }
 }

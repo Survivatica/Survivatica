@@ -90,6 +90,44 @@ pub fn find_placements(game_dir: &Path) -> Vec<Placement> {
     out
 }
 
+/// The world (save folder) and dimension a placement belongs to, from the
+/// name of the Litematica file it was found in:
+/// `litematica_<world>_dim_<namespace>_<dimension>.json`, where `<world>` is
+/// the world's name (`LevelName`, made safe for a file name), not its folder.
+/// Only singleplayer worlds of the same game folder are found: a server's
+/// files are not on this computer.
+pub fn world_of(p: &Placement) -> Option<(PathBuf, crate::Dimension)> {
+    let stem = p.source.file_stem()?.to_str()?.strip_prefix("litematica_")?;
+    let (world, dim) = match stem.rsplit_once("_dim_") {
+        Some((w, d)) => (w, crate::Dimension::from_id(d)?),
+        None => (stem, crate::Dimension::Overworld),
+    };
+    let saves = p.source.parent()?.parent()?.parent()?.join("saves");
+    let worlds: Vec<PathBuf> =
+        std::fs::read_dir(&saves).ok()?.flatten().map(|e| e.path()).filter(|p| crate::is_world_dir(p)).collect();
+    // The world with that name, else the folder with that name.
+    let named = worlds
+        .iter()
+        .find(|w| crate::World::open(w).is_ok_and(|level| safe_file_name(&level.name) == world))
+        .or_else(|| worlds.iter().find(|w| w.file_name().is_some_and(|f| f == world)));
+    named.map(|w| (w.clone(), dim))
+}
+
+/// A world name as Litematica puts it in a file name (malilib's
+/// `generateSafeFileName`).
+fn safe_file_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '/' | '\n' | '\r' | '\t' | '\0' | '\x0c' | '`' | '?' | '*' | '\\' | '<' | '>' | '|' | '"' | ':'
+            )
+        })
+        .collect();
+    kept.replace("COM", "").replace("PRN", "")
+}
+
 /// Placements of the schematic at `schematic` (same file, or same file name
 /// when the path differs, e.g. a copy).
 pub fn placements_of(game_dir: &Path, schematic: &Path) -> Vec<Placement> {
@@ -100,4 +138,48 @@ pub fn placements_of(game_dir: &Path, schematic: &Path) -> Vec<Placement> {
     // Exact path first.
     all.sort_by_key(|p| canon(&p.schematic) != target);
     all
+}
+
+#[cfg(test)]
+mod world_tests {
+    use super::*;
+
+    #[test]
+    fn placement_files_name_their_world() {
+        use litestudio_nbt::{Compound, Compression, Tag};
+        let game = std::env::temp_dir().join(format!("survivatica-game-{}", std::process::id()));
+        // Folder `castle_1`, named "Castle: west" in game; another one named as its folder.
+        let world = |folder: &str, name: &str| {
+            let root = game.join("saves").join(folder);
+            std::fs::create_dir_all(&root).unwrap();
+            let mut data = Compound::new();
+            data.insert("LevelName".into(), Tag::String(name.into()));
+            let mut level = Compound::new();
+            level.insert("Data".into(), Tag::Compound(data));
+            litestudio_nbt::write_file(root.join("level.dat"), &level, Compression::Gzip).unwrap();
+            root
+        };
+        let castle = world("castle_1", "Castle: west");
+        let plain = world("My World", "My World");
+        let placement = |file: &str| Placement {
+            name: "p".into(),
+            schematic: "s.litematic".into(),
+            origin: IVec3::ZERO,
+            rotation: "NONE".into(),
+            mirror: "NONE".into(),
+            enabled: true,
+            source: game.join("config/litematica").join(file),
+        };
+        assert_eq!(
+            world_of(&placement("litematica_Castle west_dim_minecraft_the_nether.json")),
+            Some((castle, crate::Dimension::Nether))
+        );
+        assert_eq!(
+            world_of(&placement("litematica_My World_dim_minecraft_overworld.json")),
+            Some((plain, crate::Dimension::Overworld))
+        );
+        assert_eq!(world_of(&placement("litematica_play.example.com_25565_dim_minecraft_overworld.json")), None);
+        assert_eq!(world_of(&placement("litematica_My World_dim_mymod_moon.json")), None);
+        let _ = std::fs::remove_dir_all(&game);
+    }
 }

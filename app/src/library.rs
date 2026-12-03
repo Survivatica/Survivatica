@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use litestudio_store::{GlobalStats, Project, Store, WorkInfo};
+use litestudio_store::{GlobalStats, Link, Project, Store, WorkInfo};
 
 /// Saved works listed on the home page.
 const RECENT_WORKS: usize = 8;
@@ -18,6 +18,8 @@ pub struct Library {
     pub rev: u64,
     pub works: Vec<WorkInfo>,
     pub projects: Vec<Project>,
+    /// (project id, where it stands).
+    pub links: Vec<(String, Link)>,
     pub stats: GlobalStats,
 }
 
@@ -59,6 +61,7 @@ impl Library {
         let result = (|| -> litestudio_store::Result<()> {
             self.works = store.works(RECENT_WORKS)?;
             self.projects = store.projects()?;
+            self.links = store.links()?;
             self.stats = store.global_stats()?;
             Ok(())
         })();

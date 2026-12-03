@@ -495,9 +495,24 @@ pub fn with_litematic_extension(path: PathBuf) -> PathBuf {
 /// (named `names`), stamping the modification time when `touch` is set.
 /// Returns the path actually written.
 pub fn write_litematic(structure: &Structure, names: &[String], path: PathBuf, touch: bool) -> Result<PathBuf, String> {
+    write_litematic_stamped(structure, names, path, touch, None)
+}
+
+/// Like [`write_litematic`], recording a project id in the metadata (to
+/// recognise the file when it is placed in a world).
+pub fn write_litematic_stamped(
+    structure: &Structure,
+    names: &[String],
+    path: PathBuf,
+    touch: bool,
+    project: Option<&str>,
+) -> Result<PathBuf, String> {
     let path = with_litematic_extension(path);
     let regions = structure.source_output_regions(names);
     let mut meta = structure.metadata.clone();
+    if let Some(id) = project {
+        meta.extra.insert(crate::projects::METADATA_KEY.into(), litestudio_schematic::nbt::Tag::String(id.into()));
+    }
     if touch {
         meta.time_modified =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);

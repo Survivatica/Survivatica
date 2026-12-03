@@ -28,6 +28,15 @@ impl Dimension {
         }
     }
 
+    /// `overworld`, `the_nether`, `the_end` (vanilla ids without namespace).
+    pub fn id(self) -> &'static str {
+        self.modern_dir()
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| id.ends_with(d.modern_dir()))
+    }
+
     /// Folder under `dimensions/minecraft/` (26.1+).
     fn modern_dir(self) -> &'static str {
         match self {
@@ -80,6 +89,8 @@ pub struct World {
     /// Game version that last saved it ("1.21.11"), when recorded.
     pub version_name: Option<String>,
     pub player: Option<PlayerPos>,
+    /// When the world was last saved by the game (`LastPlayed`, ms since the epoch).
+    pub last_played: Option<i64>,
 }
 
 /// A folder is a world when it has a `level.dat`.
@@ -158,7 +169,8 @@ impl World {
                 }
             }
         }
-        Ok(Self { root: root.to_owned(), name, data_version, version_name, player })
+        let last_played = data.get("LastPlayed").and_then(Tag::as_i64);
+        Ok(Self { root: root.to_owned(), name, data_version, version_name, player, last_played })
     }
 
     /// Folder of the region files of `dim`, if it has any.
@@ -238,6 +250,39 @@ fn saves_dirs() -> Vec<(PathBuf, String)> {
     dirs
 }
 
+/// Game folders (`.minecraft` or instances) of the usual launchers.
+pub fn game_dirs() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (saves, _) in saves_dirs() {
+        if let Some(game) = saves.parent().filter(|g| g.is_dir())
+            && !out.iter().any(|o| o == game)
+        {
+            out.push(game.to_owned());
+        }
+    }
+    out
+}
+
+/// The player's total play time in ticks, from the world's `stats` files
+/// (the largest one: the singleplayer player, or the most active).
+pub fn play_ticks(root: &Path) -> Option<i64> {
+    let entries = std::fs::read_dir(root.join("stats")).ok()?;
+    entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() < 16 << 20))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|text| play_ticks_of(&text))
+        .max()
+}
+
+/// `stats.minecraft:custom.minecraft:play_time` (`play_one_minute` before 1.17).
+fn play_ticks_of(json: &str) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let custom = v.get("stats")?.get("minecraft:custom")?;
+    ["minecraft:play_time", "minecraft:play_one_minute"].iter().find_map(|k| custom.get(*k)?.as_i64())
+}
+
 /// Worlds of the usual launchers, most recently played first.
 pub fn find_saves() -> Vec<SaveEntry> {
     let mut out = Vec::new();
@@ -260,4 +305,20 @@ pub fn find_saves() -> Vec<SaveEntry> {
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.modified));
     out
+}
+
+#[cfg(test)]
+mod stat_tests {
+    use super::*;
+
+    #[test]
+    fn play_time_from_stats() {
+        let json =
+            r#"{"stats":{"minecraft:custom":{"minecraft:play_time":72000,"minecraft:jump":3}},"DataVersion":3953}"#;
+        assert_eq!(play_ticks_of(json), Some(72000));
+        assert_eq!(play_ticks_of(r#"{"stats":{"minecraft:custom":{"minecraft:play_one_minute":5}}}"#), Some(5));
+        assert_eq!(play_ticks_of("{}"), None);
+        assert_eq!(Dimension::from_id("minecraft:the_nether"), Some(Dimension::Nether));
+        assert_eq!(Dimension::from_id("overworld"), Some(Dimension::Overworld));
+    }
 }

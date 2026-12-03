@@ -28,7 +28,7 @@ mod region;
 
 pub use area::{AreaReader, ReadReport};
 pub use chunk::{ChunkData, Section, parse_chunk};
-pub use level::{Dimension, PlayerPos, SaveEntry, World, find_saves, is_world_dir};
+pub use level::{Dimension, PlayerPos, SaveEntry, World, find_saves, game_dirs, is_world_dir, play_ticks};
 pub use region::{ChunkSlot, RegionHeader, read_chunk_nbt, read_header, region_file};
 
 #[derive(Debug, thiserror::Error)]
