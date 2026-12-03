@@ -41,6 +41,9 @@ pub enum Page {
 }
 
 impl Page {
+    /// Every page, in the rail's order.
+    pub const ALL: [Page; 6] = [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
+
     /// The page's icon: the same in the rail, the panel heading and the home page.
     pub fn icon(self) -> &'static str {
         match self {
@@ -78,6 +81,8 @@ pub enum Action {
     },
     Undo,
     Redo,
+    /// Go this many steps back (negative) or forward in the history.
+    Jump(isize),
     /// Show another structure instead of the document, or go back (`None`).
     Preview(Option<(String, Arc<Structure>)>),
     /// Save the current content as a new .litematic.
@@ -163,6 +168,12 @@ impl ViewFilters {
     pub fn has_region_entry(&self, prefix: &str) -> bool {
         self.regions.iter().any(|(l, _)| l.starts_with(prefix))
     }
+}
+
+/// Id of the search field of the page shown (Ctrl+F focuses it). One page
+/// is shown at a time, so they can share it.
+pub fn search_id() -> egui::Id {
+    egui::Id::unique("page-search")
 }
 
 /// A block id without its namespace for vanilla blocks (`oak_slab`), with it

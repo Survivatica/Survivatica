@@ -1,13 +1,17 @@
 name: Build
 
-# Tests on every branch push and pull request; Windows and Linux builds as
-# artifacts. On `main`, a new version in Cargo.toml ([workspace.package]
-# version) publishes a GitHub Release `v<version>` with both builds.
+# Each commit is checked once:
+# - pull requests into `dev`: format, clippy and tests;
+# - pushes on `main` (merging `dev`, already tested): Windows and Linux
+#   executables, and a GitHub Release `v<version>` when [workspace.package]
+#   version in Cargo.toml has no tag yet.
+# A manual run (Actions → Build → Run workflow) does everything.
 
 on:
-  push:
-    branches: [main, dev]
   pull_request:
+    branches: [dev]
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,6 +19,7 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +32,7 @@ jobs:
       - run: cargo test --workspace
 
   windows:
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +50,7 @@ jobs:
           path: dist/Survivatica.exe
 
   linux:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,15 +63,19 @@ jobs:
           cp target/release/survivatica dist/survivatica/target/release/
           cp -r branding packaging README.md dist/survivatica/
           tar -C dist -czf dist/Survivatica-linux-x86_64.tar.gz survivatica
+          # The bare binary: what the app downloads to update itself.
+          cp target/release/survivatica dist/survivatica-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: Survivatica-linux
-          path: dist/Survivatica-linux-x86_64.tar.gz
+          path: |
+            dist/Survivatica-linux-x86_64.tar.gz
+            dist/survivatica-linux-x86_64
 
   release:
-    # Only on main, once everything passed and both builds exist.
+    # Only on main, once both builds exist.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, windows, linux]
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +101,7 @@ jobs:
         if: steps.version.outputs.new == 'true'
         run: |
           gh release create "${{ steps.version.outputs.tag }}" \
-            dist/Survivatica.exe dist/Survivatica-linux-x86_64.tar.gz \
+            dist/Survivatica.exe dist/Survivatica-linux-x86_64.tar.gz dist/survivatica-linux-x86_64 \
             --target "$GITHUB_SHA" \
             --title "Survivatica ${{ steps.version.outputs.tag }}" \
             --generate-notes

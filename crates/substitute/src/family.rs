@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use litestudio_materials::BlockCatalog;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum FamilyId {
     Wood,
     Leaves,

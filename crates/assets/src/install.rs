@@ -139,7 +139,7 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// connection would block forever. Each read gives up after a minute without
 /// data (so cancelling is noticed), and the whole exchange after ten minutes,
 /// plenty for a ~30 MB client jar.
-fn agent() -> ureq::Agent {
+pub fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -158,7 +158,7 @@ pub fn is_valid_version_id(version: &str) -> bool {
 }
 
 fn get_json(url: &str) -> Result<Value> {
-    let mut resp = agent().get(url).call().map_err(|e| AssetError::Network(e.to_string()))?;
+    let mut resp = http_agent().get(url).call().map_err(|e| AssetError::Network(e.to_string()))?;
     let text = resp.body_mut().read_to_string().map_err(|e| AssetError::Network(e.to_string()))?;
     serde_json::from_str(&text).map_err(|e| AssetError::Invalid(format!("{url}: {e}")))
 }
@@ -240,7 +240,7 @@ pub fn download_client(version: &str, progress: &dyn Fn(f32), cancel: &AtomicBoo
 
     let part = dir.join(format!("{version}.jar.part"));
     let result = (|| -> Result<()> {
-        let resp = agent().get(&url).call().map_err(|e| AssetError::Network(e.to_string()))?;
+        let resp = http_agent().get(&url).call().map_err(|e| AssetError::Network(e.to_string()))?;
         let mut reader = resp.into_body().into_reader();
         let mut file = std::fs::File::create(&part).map_err(|e| AssetError::io(&part, e))?;
         let mut hasher = sha1_smol::Sha1::new();

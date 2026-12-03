@@ -59,6 +59,37 @@ fn one_wood_keeps_every_shape() {
 }
 
 #[test]
+fn bark_variants_are_matched_on_their_own_texture() {
+    // Oak planks look like birch planks, but oak bark looks like spruce bark.
+    let colours = |id: &str| -> [u8; 3] {
+        match id.trim_start_matches("minecraft:") {
+            "oak_planks" | "oak_stairs" => [190, 150, 95],
+            "birch_planks" | "birch_stairs" => [195, 155, 100],
+            "spruce_planks" | "spruce_stairs" => [110, 80, 50],
+            "oak_wood" | "oak_log" => [100, 80, 50],
+            "birch_wood" | "birch_log" => [220, 220, 210],
+            "spruce_wood" | "spruce_log" => [95, 75, 45],
+            other => rgb(other),
+        }
+    };
+    let i = inv(&[
+        ("oak_planks", 50),
+        ("oak_stairs", 20),
+        ("oak_wood", 30),
+        ("birch_planks", 500),
+        ("spruce_planks", 500),
+        ("birch_wood", 100),
+        ("spruce_wood", 100),
+    ]);
+    let mut c = Config::default();
+    c.families.insert(FamilyId::Wood, keep(&["birch", "spruce"]));
+    let p = compute(&i, &c, &colours);
+    assert_eq!(target(&p, "oak_planks").as_deref(), Some("birch_planks"));
+    assert_eq!(target(&p, "oak_stairs").as_deref(), Some("birch_stairs"), "same texture as the planks");
+    assert_eq!(target(&p, "oak_wood").as_deref(), Some("spruce_wood"), "bark matched on bark");
+}
+
+#[test]
 fn wood_goes_to_the_closest_kept_wood_and_respects_forced_targets() {
     let i = inv(&[("dark_oak_planks", 10), ("spruce_planks", 100), ("pale_oak_planks", 100), ("birch_planks", 5)]);
     let mut c = Config::default();
@@ -290,4 +321,19 @@ fn applying_a_plan_keeps_blocks_and_metadata() {
     }
     let types: std::collections::HashSet<&str> = s.states.iter().map(|&st| s.palette[st as usize].id()).collect();
     assert_eq!(types.len(), plan.types_after);
+}
+
+#[test]
+fn rules_survive_saving_and_old_saves_load() {
+    let mut c = Config::default();
+    c.families.insert(FamilyId::Wood, keep(&["spruce"]));
+    c.overrides.insert("minecraft:dirt".into(), Override::Keep);
+    c.rare.threshold = 123;
+    let json = serde_json::to_string(&c).unwrap();
+    let back: Config = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, c);
+    // A save from an older version, with fields missing, still loads.
+    let old: Config = serde_json::from_str(r#"{"rare":{"threshold":7}}"#).unwrap();
+    assert_eq!(old.rare.threshold, 7);
+    assert_eq!(old.rare.min_similarity, Config::default().rare.min_similarity);
 }

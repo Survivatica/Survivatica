@@ -17,7 +17,7 @@ use crate::variants::{Variant, fold};
 pub const AIR: &str = "minecraft:air";
 
 /// Manual choice for one block type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Override {
     /// Never replace this block.
     Keep,
@@ -25,7 +25,8 @@ pub enum Override {
     Replace(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VariantRule {
     pub enabled: bool,
     pub variants: BTreeSet<Variant>,
@@ -37,7 +38,8 @@ impl Default for VariantRule {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FamilyRule {
     pub enabled: bool,
     /// Material keys to keep; the others move to the closest kept one.
@@ -46,7 +48,8 @@ pub struct FamilyRule {
     pub targets: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RareRule {
     pub enabled: bool,
     /// Types with fewer blocks than this are replaced.
@@ -64,7 +67,8 @@ impl Default for RareRule {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub overrides: BTreeMap<String, Override>,
     pub variants: VariantRule,
@@ -229,6 +233,9 @@ impl<'a> Colors<'a> {
 }
 
 /// Kept material a source material moves to for `shape`.
+/// Shapes of a consistent family that do not look like its main block.
+const OWN_TEXTURE_SHAPES: &[&str] = &["log", "wood", "stripped_log", "stripped_wood"];
+
 fn family_target(fam: &Family, rule: &FamilyRule, source: usize, shape: &str, colors: &mut Colors) -> Option<usize> {
     let src = &fam.materials[source];
     let kept: Vec<usize> = (0..fam.materials.len()).filter(|&i| rule.keep.contains(fam.materials[i].key)).collect();
@@ -238,11 +245,16 @@ fn family_target(fam: &Family, rule: &FamilyRule, source: usize, shape: &str, co
     {
         return Some(k);
     }
+    // Shapes drawn with their own texture (bark, stripped wood) are matched
+    // on that texture: oak bark is closer to spruce bark although oak planks
+    // are closer to birch planks. The other shapes of a consistent family
+    // share the main texture and follow it together.
+    let own_texture = !fam.consistent || OWN_TEXTURE_SHAPES.contains(&shape);
     let reference = |m: &crate::family::Material| -> String {
-        if fam.consistent {
-            m.representative().to_owned()
-        } else {
+        if own_texture {
             m.block(shape).unwrap_or(m.representative()).to_owned()
+        } else {
+            m.representative().to_owned()
         }
     };
     let from = reference(src);

@@ -6,7 +6,7 @@ use litestudio_materials::BlockCatalog;
 
 use crate::class::{Class, vanilla_name};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Variant {
     Stripped,
     Mossy,

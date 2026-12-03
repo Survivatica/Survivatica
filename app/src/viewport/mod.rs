@@ -65,6 +65,9 @@ pub struct Viewport3d {
     pub middle_clicked: Option<Hover>,
     /// A tool waits for a block to be picked (left click); Escape cancels.
     pub picking: bool,
+    /// The view was clicked last: movement keys go to it even when the
+    /// pointer leaves it (until a text field is focused).
+    engaged: bool,
     picked: Option<Hover>,
     overlays: Vec<OverlayBox>,
     /// Highlighted blocks (outlined slightly larger than the blocks) and their colour.
@@ -87,6 +90,7 @@ impl Default for Viewport3d {
             hover: None,
             middle_clicked: None,
             picking: false,
+            engaged: false,
             picked: None,
             overlays: Vec::new(),
             highlight: None,
@@ -155,6 +159,14 @@ impl Viewport3d {
         }
     }
 
+    /// Orbit around this block, keeping the viewing angle.
+    pub fn focus_on(&mut self, block: IVec3) {
+        let c = &self.controller;
+        let (yaw, pitch) = (c.camera.yaw, c.camera.pitch);
+        let distance = c.distance.clamp(6.0, 24.0);
+        self.controller.orbit_to(block.as_vec3() + Vec3::splat(0.5), yaw, pitch, distance);
+    }
+
     /// Frame `b` from the isometric viewpoint.
     pub fn frame_iso(&mut self, b: BlockBox) {
         self.frame_box(b);
@@ -210,8 +222,19 @@ impl Viewport3d {
 
     pub fn show(&mut self, ui: &mut egui::Ui, gpu: &RenderState, view: &DocView) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if response.clicked() || response.drag_started() {
-            response.request_focus();
+        // The view never takes egui's keyboard focus (egui would then think a
+        // widget is typing and block every key): a click releases a text field
+        // instead, and makes the view the keyboard target.
+        if response.clicked() || response.drag_started() || response.clicked_by(PointerButton::Middle) {
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            self.engaged = true;
+        }
+        if ui.ctx().egui_wants_keyboard_input() {
+            self.engaged = false; // typing in a field
         }
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         if self.frame_times.len() == 120 {
@@ -222,6 +245,14 @@ impl Viewport3d {
         let moving = self.handle_input(ui, &response, rect, dt);
         self.update_hover(&response, rect, view);
         self.middle_clicked = if response.clicked_by(PointerButton::Middle) { self.hover } else { None };
+        // Double-click a block: orbit around it, a little closer.
+        if response.double_clicked()
+            && !self.picking
+            && self.controller.mode == NavMode::Orbit
+            && let Some(h) = self.hover
+        {
+            self.focus_on(h.pos);
+        }
         if self.picking {
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -278,7 +309,7 @@ impl Viewport3d {
         if response.hovered() {
             input.scroll = ui.input(|i| i.smooth_scroll_delta.y) / 40.0;
         }
-        let active = response.has_focus() || response.hovered();
+        let active = self.engaged || response.hovered();
         if active && !ui.ctx().egui_wants_keyboard_input() {
             ui.input(|i| {
                 use egui::Key::*;
