@@ -17,6 +17,7 @@ mod settings;
 mod theme;
 #[cfg(test)]
 mod ui_snapshots;
+mod update;
 mod viewport;
 
 use std::sync::Arc;
@@ -30,6 +31,7 @@ fn main() -> eframe::Result {
     )
     .init();
     branding::migrate_storage();
+    update::clean_previous();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(branding::NAME)

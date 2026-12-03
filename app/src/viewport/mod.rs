@@ -159,6 +159,14 @@ impl Viewport3d {
         }
     }
 
+    /// Orbit around this block, keeping the viewing angle.
+    pub fn focus_on(&mut self, block: IVec3) {
+        let c = &self.controller;
+        let (yaw, pitch) = (c.camera.yaw, c.camera.pitch);
+        let distance = c.distance.clamp(6.0, 24.0);
+        self.controller.orbit_to(block.as_vec3() + Vec3::splat(0.5), yaw, pitch, distance);
+    }
+
     /// Frame `b` from the isometric viewpoint.
     pub fn frame_iso(&mut self, b: BlockBox) {
         self.frame_box(b);
@@ -237,6 +245,14 @@ impl Viewport3d {
         let moving = self.handle_input(ui, &response, rect, dt);
         self.update_hover(&response, rect, view);
         self.middle_clicked = if response.clicked_by(PointerButton::Middle) { self.hover } else { None };
+        // Double-click a block: orbit around it, a little closer.
+        if response.double_clicked()
+            && !self.picking
+            && self.controller.mode == NavMode::Orbit
+            && let Some(h) = self.hover
+        {
+            self.focus_on(h.pos);
+        }
         if self.picking {
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);

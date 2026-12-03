@@ -118,6 +118,8 @@ pub struct ReplacePage {
     tab: Tab,
     by_target: bool,
     search: String,
+    /// Name typed for a new saved preset.
+    preset_name: String,
     /// Filter of the final list.
     farm_search: String,
     view: results::View,
@@ -139,6 +141,7 @@ impl Default for ReplacePage {
             tab: Tab::Changes,
             by_target: false,
             search: String::new(),
+            preset_name: String::new(),
             farm_search: String::new(),
             view: results::View::All,
             show_all_materials: BTreeSet::new(),
@@ -373,16 +376,16 @@ impl ReplacePage {
 
             if wide {
                 ui.add_space(12.0);
-                ui.vertical(|ui| self.presets(ui));
+                ui.vertical(|ui| self.presets(ui, cx));
             }
         });
         if !wide {
             ui.add_space(8.0);
-            self.presets(ui);
+            self.presets(ui, cx);
         }
     }
 
-    fn presets(&mut self, ui: &mut egui::Ui) {
+    fn presets(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
         ui.label(RichText::new("PRÉRÉGLAGES").size(11.5).color(color::TEXT_DIM).strong());
         ui.horizontal(|ui| {
             for level in Preset::ALL {
@@ -390,6 +393,7 @@ impl ReplacePage {
                     self.apply_preset(level);
                 }
             }
+            self.my_presets(ui, cx);
             let any = self.config != Config::default();
             if ui
                 .add_enabled(any, egui::Button::new(format!("{}  Tout réinitialiser", icons::ARROW_COUNTER_CLOCKWISE)))
@@ -403,6 +407,63 @@ impl ReplacePage {
                 ui.label(RichText::new("Calcul des couleurs des textures…").color(color::TEXT_FAINT).size(12.0));
             }
         });
+    }
+}
+
+impl ReplacePage {
+    /// Rules saved under a name, to reuse on other schematics.
+    fn my_presets(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
+        let saved = &mut cx.settings.replace_presets;
+        let label = format!("{}  Mes réglages ({})", icons::FLOPPY_DISK, saved.len());
+        ui.menu_button(label, |ui| {
+            ui.set_min_width(300.0);
+            if saved.is_empty() {
+                ui.label(
+                    RichText::new("Enregistre les règles actuelles pour les réappliquer sur une autre schematic.")
+                        .color(color::TEXT_FAINT)
+                        .size(12.0),
+                );
+            }
+            let mut remove = None;
+            for (i, (name, config)) in saved.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button(name).on_hover_text("Appliquer ces règles").clicked() {
+                        self.config = config.clone();
+                        ui.close();
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(theme::icon(icons::TRASH, 13.0).color(color::ERROR)).frame(false))
+                            .on_hover_text("Supprimer ce réglage")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                saved.remove(i);
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.preset_name).hint_text("Nom…").desired_width(170.0));
+                let name = self.preset_name.trim().to_owned();
+                if ui
+                    .add_enabled(!name.is_empty(), egui::Button::new(format!("{}  Enregistrer", icons::PLUS)))
+                    .on_hover_text("Enregistre les règles actuelles (remplace un réglage du même nom)")
+                    .clicked()
+                {
+                    match saved.iter_mut().find(|(n, _)| *n == name) {
+                        Some((_, c)) => *c = self.config.clone(),
+                        None => saved.push((name, self.config.clone())),
+                    }
+                    self.preset_name.clear();
+                }
+            });
+        })
+        .response
+        .on_hover_text("Enregistrer ou réappliquer tes propres règles");
     }
 }
 

@@ -135,6 +135,7 @@ impl ReplacePage {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
+                    .id(crate::pages::search_id())
                     .hint_text(format!("{}  Filtrer par nom…", icons::MAGNIFYING_GLASS))
                     .desired_width(200.0),
             );
@@ -279,6 +280,7 @@ impl ReplacePage {
         ui.horizontal(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.farm_search)
+                    .id(crate::pages::search_id())
                     .hint_text(format!("{}  Filtrer par nom…", icons::MAGNIFYING_GLASS))
                     .desired_width(200.0),
             );
@@ -520,6 +522,9 @@ fn change_row(
                         theme::badge(ui, format!("{:.0} %", s * 100.0), theme::similarity_color(s))
                             .on_hover_text("Ressemblance des couleurs entre le bloc d'origine et son remplaçant");
                     }
+                    if r.changed() && r.result() != AIR {
+                        colour_pair(ui, colors.rgb(&r.source), colors.rgb(r.result()));
+                    }
                     if let Some(rule) = r.rule {
                         let (label, c) = rule_style(rule);
                         theme::badge(ui, label, c);
@@ -605,6 +610,28 @@ fn issue_row(
             });
         });
     ui.add_space(3.0);
+}
+
+/// Two colour swatches, before and after, touching: the difference shows at
+/// a glance.
+fn colour_pair(ui: &mut egui::Ui, before: [u8; 3], after: [u8; 3]) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 16.0), Sense::hover());
+    let p = ui.painter();
+    let half = rect.width() / 2.0;
+    let left = egui::Rect::from_min_size(rect.min, egui::vec2(half, rect.height()));
+    let right = egui::Rect::from_min_size(rect.min + egui::vec2(half, 0.0), egui::vec2(half, rect.height()));
+    p.rect_filled(
+        left,
+        egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 },
+        Color32::from_rgb(before[0], before[1], before[2]),
+    );
+    p.rect_filled(
+        right,
+        egui::CornerRadius { nw: 0, sw: 0, ne: 4, se: 4 },
+        Color32::from_rgb(after[0], after[1], after[2]),
+    );
+    p.rect_stroke(rect, 4, Stroke::new(1.0, color::BORDER), egui::StrokeKind::Inside);
+    response.on_hover_text("Couleur moyenne avant (à gauche) et après (à droite)");
 }
 
 /// Clickable "use this block" chip: arrow, icon, name and similarity.

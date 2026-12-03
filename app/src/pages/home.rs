@@ -20,7 +20,8 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
                     .size(16.0)
                     .color(color::TEXT_DIM),
             );
-            ui.add_space(24.0);
+            ui.label(RichText::new(format!("version {}", crate::update::CURRENT)).size(12.0).color(color::TEXT_FAINT));
+            ui.add_space(20.0);
             if theme::primary_button(ui, format!("{}  Ouvrir un fichier .litematic", icons::FOLDER_OPEN)).clicked() {
                 cx.push(Action::OpenDialog);
             }

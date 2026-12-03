@@ -17,7 +17,7 @@ use crate::variants::{Variant, fold};
 pub const AIR: &str = "minecraft:air";
 
 /// Manual choice for one block type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Override {
     /// Never replace this block.
     Keep,
@@ -25,7 +25,8 @@ pub enum Override {
     Replace(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct VariantRule {
     pub enabled: bool,
     pub variants: BTreeSet<Variant>,
@@ -37,7 +38,8 @@ impl Default for VariantRule {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FamilyRule {
     pub enabled: bool,
     /// Material keys to keep; the others move to the closest kept one.
@@ -46,7 +48,8 @@ pub struct FamilyRule {
     pub targets: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RareRule {
     pub enabled: bool,
     /// Types with fewer blocks than this are replaced.
@@ -64,7 +67,8 @@ impl Default for RareRule {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub overrides: BTreeMap<String, Override>,
     pub variants: VariantRule,

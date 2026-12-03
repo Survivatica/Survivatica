@@ -25,6 +25,10 @@ pub struct Settings {
     pub split_fluids_as_buckets: bool,
     /// Split into floors instead of walkable sectors.
     pub split_floors: bool,
+    /// Look for a new release at start-up.
+    pub check_updates: bool,
+    /// Replace rules saved by the user: (name, rules).
+    pub replace_presets: Vec<(String, litestudio_substitute::Config)>,
 }
 
 impl Default for Settings {
@@ -42,6 +46,8 @@ impl Default for Settings {
             split_max_span: None,
             split_fluids_as_buckets: false,
             split_floors: false,
+            check_updates: true,
+            replace_presets: Vec::new(),
         }
     }
 }

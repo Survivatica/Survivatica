@@ -177,6 +177,16 @@ impl InspectTool {
         let shown: Vec<&BlockType> = types.iter().filter(|t| cx.filters.shows_block_type(&t.id)).collect();
         ui.horizontal(|ui| {
             theme::section_title(ui, icons::LIST_BULLETS, &format!("Blocs utilisés · {} types", types.len()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button(format!("{}  Copier", icons::EXPORT))
+                    .on_hover_text("Copie la liste (bloc, nombre, stacks, %) : à coller dans un tableur ou un message")
+                    .clicked()
+                {
+                    ui.ctx().copy_text(block_list_text(&types, s.block_count()));
+                    cx.notify(crate::notifications::Level::Info, "Liste des blocs copiée");
+                }
+            });
         });
         if !shown.is_empty() {
             let ids: Vec<String> = shown.iter().map(|t| t.id.clone()).collect();
@@ -221,6 +231,7 @@ impl InspectTool {
         }
         ui.add(
             egui::TextEdit::singleline(&mut self.palette_filter)
+                .id(crate::pages::search_id())
                 .hint_text(format!("{}  Filtrer…", icons::MAGNIFYING_GLASS))
                 .desired_width(f32::INFINITY),
         );
@@ -297,8 +308,16 @@ impl InspectTool {
                                 toggle = Some(t.id.clone());
                             }
                         }
+                        let share = t.count as f32 / total * 100.0;
+                        ui.label(RichText::new(percent(share)).color(color::TEXT_FAINT).size(11.5));
+                        ui.label(
+                            RichText::new(format!("{} st.", format_count(stacks(&t.id, t.count))))
+                                .color(color::TEXT_FAINT)
+                                .size(11.5),
+                        )
+                        .on_hover_text("Stacks à farmer");
                         ui.label(RichText::new(format_count(t.count)).color(color::TEXT_DIM).size(12.5))
-                            .on_hover_text(format!("{:.1} % des blocs", t.count as f32 / total * 100.0));
+                            .on_hover_text(format!("{share:.1} % des blocs"));
                     });
                 });
                 if row_click {
@@ -314,6 +333,30 @@ impl InspectTool {
             delete_types(cx, &doc.structure().clone(), &[id]);
         }
     }
+}
+
+/// Stacks of `count` blocks of `id` (64, 16 or 1 per stack).
+fn stacks(id: &str, count: u64) -> u64 {
+    count.div_ceil(u64::from(litestudio_materials::StackSizes::embedded().get_max_stack_size(id).max(1)))
+}
+
+/// "17 %", "0.4 %", "< 0.1 %".
+fn percent(share: f32) -> String {
+    match share {
+        s if s >= 10.0 => format!("{s:.0} %"),
+        s if s >= 0.1 => format!("{s:.1} %"),
+        _ => "< 0.1 %".to_owned(),
+    }
+}
+
+/// Tab-separated list of the block types, for a spreadsheet or a message.
+fn block_list_text(types: &[BlockType], total: usize) -> String {
+    let mut out = String::from("bloc\tnombre\tstacks\t%\n");
+    for t in types {
+        let share = t.count as f64 / total.max(1) as f64 * 100.0;
+        out.push_str(&format!("{}\t{}\t{}\t{share:.2}\n", short(&t.id), t.count, stacks(&t.id, t.count)));
+    }
+    out
 }
 
 fn region_row(ui: &mut egui::Ui, cx: &mut PageContext, r: &crate::document::SourceRegion) {
@@ -338,4 +381,24 @@ fn region_row(ui: &mut egui::Ui, cx: &mut PageContext, r: &crate::document::Sour
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_list_is_tab_separated_with_stacks() {
+        let types = vec![
+            BlockType { id: "minecraft:stone".into(), sample: 1, count: 130 },
+            BlockType { id: "minecraft:oak_sign".into(), sample: 2, count: 20 },
+        ];
+        let text = block_list_text(&types, 150);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "bloc\tnombre\tstacks\t%");
+        assert_eq!(lines[1], "stone\t130\t3\t86.67");
+        assert_eq!(lines[2], "oak_sign\t20\t2\t13.33", "signs stack by 16");
+        assert_eq!(percent(42.4), "42 %");
+        assert_eq!(percent(0.05), "< 0.1 %");
+    }
 }

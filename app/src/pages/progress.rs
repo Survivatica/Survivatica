@@ -90,7 +90,17 @@ impl Default for ProgressTool {
 impl ProgressTool {
     #[cfg(test)]
     pub fn load_capture_for_test(&mut self, ctx: &egui::Context, path: PathBuf) {
-        self.dialog = Some(Job::spawn("test", ctx, move |_| Ok(Some(path))));
+        self.load_capture(ctx, path);
+    }
+
+    /// Load `path` as the survival capture (chosen in the dialog, or dropped
+    /// on the page).
+    pub fn load_capture(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.loading = Some(Job::spawn("Chargement de la capture", ctx, move |_| {
+            let lit = Litematic::read(&path).map_err(|e| format!("lecture impossible : {e}"))?;
+            let s = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
+            Ok((path, Arc::new(s)))
+        }));
     }
 
     #[cfg(test)]
@@ -144,11 +154,7 @@ impl ProgressTool {
         if let Some(r) = self.dialog.as_mut().and_then(Job::poll) {
             self.dialog = None;
             if let Ok(Some(path)) = r {
-                self.loading = Some(Job::spawn("Chargement de la capture", &cx.ctx, move |_| {
-                    let lit = Litematic::read(&path).map_err(|e| format!("lecture impossible : {e}"))?;
-                    let s = Structure::from_litematic(&lit).map_err(|e| e.to_string())?;
-                    Ok((path, Arc::new(s)))
-                }));
+                self.load_capture(&cx.ctx, path);
             }
         }
         if let Some(r) = self.loading.as_mut().and_then(Job::poll) {
@@ -242,7 +248,7 @@ impl ProgressTool {
                     }
                     None => {
                         ui.label(
-                            RichText::new("Sauvegarde la zone en jeu avec Litematica (même avec du terrain autour), puis charge-la ici.")
+                            RichText::new("Sauvegarde la zone en jeu avec Litematica (même avec du terrain autour), puis charge-la ici ou glisse-dépose le fichier sur la fenêtre.")
                                 .color(color::TEXT_DIM)
                                 .size(12.5),
                         );

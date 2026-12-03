@@ -18,6 +18,7 @@ pub struct SettingsWindow {
     version: String,
     pick_client: Option<Job<Option<PathBuf>>>,
     pick_pack: Option<Job<Option<PathBuf>>>,
+    check_updates_now: bool,
 }
 
 impl SettingsWindow {
@@ -29,6 +30,11 @@ impl SettingsWindow {
     /// Resource sources changed: reload textures.
     pub fn take_resources_changed(&mut self) -> bool {
         std::mem::take(&mut self.resources_changed)
+    }
+
+    /// "Vérifier maintenant" was clicked.
+    pub fn take_check_updates(&mut self) -> bool {
+        std::mem::take(&mut self.check_updates_now)
     }
 
     fn set_client(&mut self, settings: &mut Settings, jar: PathBuf) {
@@ -73,6 +79,8 @@ impl SettingsWindow {
                     self.textures(ui, ctx, settings, resources);
                     ui.add_space(12.0);
                     self.rendering(ui, settings);
+                    ui.add_space(12.0);
+                    self.about(ui, settings);
                 });
             });
         self.open = open;
@@ -225,6 +233,18 @@ impl SettingsWindow {
                 && self.pick_pack.is_none()
             {
                 self.pick_pack = Some(dialogs::open_resource(ctx));
+            }
+        });
+    }
+
+    fn about(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
+        theme::section_title(ui, icons::INFO, "À propos");
+        theme::card(ui, |ui| {
+            ui.label(RichText::new(format!("{} {}", crate::branding::NAME, crate::update::CURRENT)).strong());
+            ui.checkbox(&mut settings.check_updates, "Chercher une nouvelle version au démarrage")
+                .on_hover_text("Interroge la page des releases du projet sur GitHub (rien d'autre n'est envoyé).");
+            if ui.button(format!("{}  Vérifier maintenant", icons::ARROWS_CLOCKWISE)).clicked() {
+                self.check_updates_now = true;
             }
         });
     }

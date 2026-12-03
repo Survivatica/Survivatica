@@ -63,10 +63,14 @@ jobs:
           cp target/release/survivatica dist/survivatica/target/release/
           cp -r branding packaging README.md dist/survivatica/
           tar -C dist -czf dist/Survivatica-linux-x86_64.tar.gz survivatica
+          # The bare binary: what the app downloads to update itself.
+          cp target/release/survivatica dist/survivatica-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: Survivatica-linux
-          path: dist/Survivatica-linux-x86_64.tar.gz
+          path: |
+            dist/Survivatica-linux-x86_64.tar.gz
+            dist/survivatica-linux-x86_64
 
   release:
     # Only on main, once both builds exist.
@@ -97,7 +101,7 @@ jobs:
         if: steps.version.outputs.new == 'true'
         run: |
           gh release create "${{ steps.version.outputs.tag }}" \
-            dist/Survivatica.exe dist/Survivatica-linux-x86_64.tar.gz \
+            dist/Survivatica.exe dist/Survivatica-linux-x86_64.tar.gz dist/survivatica-linux-x86_64 \
             --target "$GITHUB_SHA" \
             --title "Survivatica ${{ steps.version.outputs.tag }}" \
             --generate-notes

@@ -83,6 +83,8 @@ pub struct Document {
     pub revision: u64,
     /// Content of the file on disk (loaded or last exported).
     saved: Arc<Structure>,
+    /// Blocks when the file was opened.
+    pub opened_blocks: usize,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
 }
@@ -120,6 +122,7 @@ impl Document {
         job.set_progress(1.0);
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            opened_blocks: structure.block_count(),
             saved: structure,
             path: path.to_owned(),
             regions,
@@ -204,27 +207,39 @@ impl Document {
         self.redo.iter().rev().map(|s| s.label.as_str())
     }
 
-    /// Structure to restore for undo (the caller rebuilds the view, then calls `finish_undo`).
-    pub fn undo_target(&self) -> Option<Arc<Structure>> {
-        self.undo.back().map(|s| s.structure.clone())
-    }
-
-    pub fn redo_target(&self) -> Option<Arc<Structure>> {
-        self.redo.last().map(|s| s.structure.clone())
-    }
-
-    pub fn finish_undo(&mut self, view: DocView) {
-        if let Some(s) = self.undo.pop_back() {
-            self.redo.push(Snapshot { label: s.label, structure: self.view.structure.clone() });
-            self.set_view(view);
+    /// Content `steps` back (negative) or forward (positive) in the history,
+    /// if that far exists (the caller builds its view, then `finish_jump`).
+    pub fn jump_target(&self, steps: isize) -> Option<Arc<Structure>> {
+        let n = steps.unsigned_abs();
+        match steps.signum() {
+            -1 if n <= self.undo.len() => Some(self.undo[self.undo.len() - n].structure.clone()),
+            1 if n <= self.redo.len() => Some(self.redo[self.redo.len() - n].structure.clone()),
+            _ => None,
         }
     }
 
-    pub fn finish_redo(&mut self, view: DocView) {
-        if let Some(s) = self.redo.pop() {
-            self.undo.push_back(Snapshot { label: s.label, structure: self.view.structure.clone() });
-            self.set_view(view);
+    /// Move `steps` through the history (undo when negative) and show `view`,
+    /// built from `jump_target(steps)`.
+    pub fn finish_jump(&mut self, steps: isize, view: DocView) {
+        let mut current = self.view.structure.clone();
+        for _ in 0..steps.unsigned_abs() {
+            let moved = if steps < 0 {
+                self.undo.pop_back().map(|s| {
+                    self.redo.push(Snapshot { label: s.label, structure: current.clone() });
+                    s.structure
+                })
+            } else {
+                self.redo.pop().map(|s| {
+                    self.undo.push_back(Snapshot { label: s.label, structure: current.clone() });
+                    s.structure
+                })
+            };
+            match moved {
+                Some(s) => current = s,
+                None => return,
+            }
         }
+        self.set_view(view);
     }
 }
 
@@ -290,6 +305,69 @@ pub fn minecraft_version(data_version: i32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use litestudio_schematic::{BlockBox, BlockState, IVec3};
+
+    /// A document over `n` stone blocks, without a file.
+    fn doc(n: i32) -> Document {
+        let s = Arc::new(structure(n));
+        Document {
+            id: 0,
+            path: PathBuf::from("test.litematic"),
+            regions: Vec::new(),
+            view: DocView::build(s.clone(), None, 0).unwrap(),
+            preview: None,
+            load_time: Duration::ZERO,
+            revision: 0,
+            opened_blocks: s.block_count(),
+            saved: s,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    fn structure(n: i32) -> Structure {
+        Structure {
+            palette: vec![BlockState::air(), BlockState::simple("minecraft:stone")],
+            positions: (0..n).map(|x| IVec3::new(x, 0, 0)).collect(),
+            states: vec![1; n as usize],
+            source_boxes: vec![BlockBox::new(IVec3::ZERO, IVec3::new(n.max(1), 1, 1))],
+            tile_entities: vec![],
+            entities: vec![],
+            block_ticks: vec![],
+            fluid_ticks: vec![],
+            version: 7,
+            sub_version: None,
+            data_version: 0,
+            metadata: Default::default(),
+        }
+    }
+
+    fn edit(d: &mut Document, n: i32) {
+        d.commit(format!("{n}"), DocView::build(Arc::new(structure(n)), None, 0).unwrap());
+    }
+
+    fn jump(d: &mut Document, steps: isize) {
+        let target = d.jump_target(steps).expect("in range");
+        d.finish_jump(steps, DocView::build(target, None, 0).unwrap());
+    }
+
+    #[test]
+    fn history_jumps_several_steps_and_back() {
+        let mut d = doc(10);
+        edit(&mut d, 8);
+        edit(&mut d, 5);
+        edit(&mut d, 3);
+        assert!(d.is_dirty());
+        jump(&mut d, -3);
+        assert_eq!(d.structure().block_count(), 10, "back to the opened file");
+        assert!(!d.is_dirty(), "undoing back to the file makes it clean");
+        assert_eq!(d.redo_history().collect::<Vec<_>>(), ["8", "5", "3"]);
+        jump(&mut d, 2);
+        assert_eq!(d.structure().block_count(), 5);
+        assert_eq!(d.history().collect::<Vec<_>>(), ["8", "5"]);
+        assert!(d.jump_target(2).is_none(), "only one step left to redo");
+        assert_eq!(d.opened_blocks, 10);
+    }
 
     #[test]
     fn data_versions() {
