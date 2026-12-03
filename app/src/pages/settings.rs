@@ -22,6 +22,11 @@ pub struct SettingsWindow {
     pick_data: Option<Job<Option<PathBuf>>>,
     /// New data folder asked for (`None` inside: back to the default).
     data_request: Option<Option<PathBuf>>,
+    /// Survivatica opens `.litematic` files (checked when the window opens).
+    associated: Option<bool>,
+    assoc_check: Option<Job<bool>>,
+    assoc_job: Option<Job<PathBuf>>,
+    assoc_error: Option<String>,
     check_updates_now: bool,
 }
 
@@ -97,10 +102,74 @@ impl SettingsWindow {
                     ui.add_space(12.0);
                     self.data_folder(ui, ctx, settings, library);
                     ui.add_space(12.0);
+                    self.files(ui, ctx, settings);
+                    ui.add_space(12.0);
                     self.about(ui, settings);
                 });
             });
         self.open = open;
+    }
+
+    fn files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &mut Settings) {
+        if let Some(r) = self.assoc_check.as_mut().and_then(Job::poll) {
+            self.assoc_check = None;
+            self.associated = Some(r.unwrap_or(false));
+        }
+        if let Some(r) = self.assoc_job.as_mut().and_then(Job::poll) {
+            self.assoc_job = None;
+            match r {
+                Ok(exe) => {
+                    settings.associated_exe = Some(exe);
+                    self.associated = Some(true);
+                    self.assoc_error = None;
+                }
+                Err(e) => self.assoc_error = Some(e),
+            }
+        }
+        if self.associated.is_none() && self.assoc_check.is_none() {
+            self.assoc_check = Some(Job::spawn("Checking file associations", ctx, |_| {
+                Ok(crate::file_assoc::current_exe().is_some_and(|exe| crate::file_assoc::is_registered(&exe)))
+            }));
+        }
+        theme::section_title(ui, icons::FILES, "Files");
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| match self.associated {
+                Some(true) => {
+                    ui.label(theme::icon(icons::CHECK_CIRCLE, 16.0).color(color::ACCENT));
+                    ui.label("Double-clicking a .litematic file opens it in Survivatica.");
+                }
+                Some(false) => {
+                    ui.label(
+                        RichText::new("Open your .litematic files with a double click in Survivatica.")
+                            .color(color::TEXT_DIM),
+                    );
+                }
+                None => {
+                    ui.spinner();
+                }
+            });
+            ui.add_space(4.0);
+            let busy = self.assoc_job.is_some();
+            let label =
+                if self.associated == Some(true) { "Register again" } else { "Open .litematic files with Survivatica" };
+            if ui
+                .add_enabled(!busy, egui::Button::new(format!("{}  {label}", icons::FILES)))
+                .on_hover_text(
+                    "For your user account only. On Windows, if another app was chosen in “Open with” before, \
+                     pick Survivatica there once.",
+                )
+                .clicked()
+            {
+                self.assoc_job = Some(Job::spawn("Associating .litematic files", ctx, |_| {
+                    let exe = crate::file_assoc::current_exe().ok_or("can't find Survivatica's executable")?;
+                    crate::file_assoc::register(&exe)?;
+                    Ok(exe)
+                }));
+            }
+            if let Some(e) = &self.assoc_error {
+                ui.label(RichText::new(e).color(color::ERROR));
+            }
+        });
     }
 
     fn data_folder(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, settings: &Settings, library: &Library) {

@@ -14,6 +14,10 @@ pub struct GlobalStats {
     pub blocks_added_by_app: u64,
     /// Block ids removed by the app, most first (blocks not to gather).
     pub removed_by_block: Vec<(String, u64)>,
+    /// Items no longer needed thanks to the edits (as opened minus as saved).
+    pub items_not_farmed: u64,
+    /// Item types a work needed as opened and no longer needs, most works first.
+    pub dropped_item_types: Vec<(String, u64)>,
     pub projects: u64,
     pub projects_building: u64,
     pub projects_done: u64,
@@ -51,6 +55,17 @@ impl Store {
         }
         s.removed_by_block = by_block.into_iter().collect();
         s.removed_by_block.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut dropped: BTreeMap<String, u64> = BTreeMap::new();
+        let mut q = c.prepare("SELECT base_items, items, dropped_items FROM works")?;
+        for row in q.query_map([], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, String>(2)?)))? {
+            let (base, now, ids) = row?;
+            s.items_not_farmed += base.saturating_sub(now);
+            for id in serde_json::from_str::<Vec<String>>(&ids).unwrap_or_default() {
+                *dropped.entry(id).or_default() += 1;
+            }
+        }
+        s.dropped_item_types = dropped.into_iter().collect();
+        s.dropped_item_types.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         (s.projects, s.projects_building, s.projects_done, s.blocks_built) = c.query_row(
             "SELECT COUNT(*), COALESCE(SUM(status = 'building'), 0), COALESCE(SUM(status = 'done'), 0),
              COALESCE(SUM(built), 0) FROM projects",
@@ -87,6 +102,9 @@ mod tests {
             head: 1,
             base_blocks: 10,
             blocks: 5,
+            base_items: 12,
+            items: 5,
+            dropped_items: vec!["minecraft:dirt".into()],
         };
         let step = |seq, n| StepInfo {
             seq,
@@ -103,6 +121,8 @@ mod tests {
         assert_eq!((s.works, s.edits, s.blocks_removed_by_app), (1, 1, 5));
         assert_eq!(s.removed_by_block, vec![("minecraft:dirt".to_owned(), 5)]);
         assert_eq!(s.schematics_opened, 1);
+        assert_eq!(s.items_not_farmed, 7);
+        assert_eq!(s.dropped_item_types, vec![("minecraft:dirt".to_owned(), 1)]);
         assert_eq!(s.projects, 0);
     }
 }

@@ -458,7 +458,7 @@ impl Document {
     }
 
     /// The database rows of this document saved as `link`.
-    pub fn work_rows(&self, link: &WorkLink) -> (WorkInfo, Vec<StepInfo>) {
+    pub fn work_rows(&self, link: &WorkLink, items: &ItemTotals) -> (WorkInfo, Vec<StepInfo>) {
         let work = WorkInfo {
             id: link.id.clone(),
             name: link.name.clone(),
@@ -468,10 +468,39 @@ impl Document {
             head: self.head as u32,
             base_blocks: self.base.block_count() as u64,
             blocks: self.structure().block_count() as u64,
+            base_items: items.base,
+            items: items.current,
+            dropped_items: items.dropped.clone(),
         };
         let steps =
             self.steps.iter().enumerate().map(|(i, s)| StepInfo { seq: i as u32 + 1, ..s.info.clone() }).collect();
         (work, steps)
+    }
+}
+
+/// Items a player needs, as opened and now, and the item types no longer
+/// needed at all (what the edits saved from farming).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemTotals {
+    pub base: u64,
+    pub current: u64,
+    pub dropped: Vec<String>,
+}
+
+/// Item id → quantity needed to build `s` (same rules as the bill of materials).
+fn items_needed(s: &Structure) -> std::collections::BTreeMap<String, u64> {
+    use litestudio_materials::{BlockItemResolver, FluidPolicy, MaterialTable};
+    let table = MaterialTable::build(&s.palette, &BlockItemResolver::new(FluidPolicy::Ignore));
+    let hist = table.histogram(s.states.iter().copied());
+    table.item_ids.iter().cloned().zip(hist).filter(|(_, q)| *q > 0).collect()
+}
+
+pub fn item_totals(base: &Structure, current: &Structure) -> ItemTotals {
+    let (before, after) = (items_needed(base), items_needed(current));
+    ItemTotals {
+        base: before.values().sum(),
+        current: after.values().sum(),
+        dropped: before.keys().filter(|id| !after.contains_key(*id)).cloned().collect(),
     }
 }
 
@@ -634,6 +663,19 @@ mod tests {
     }
 
     #[test]
+    fn items_saved_by_the_edits() {
+        let mut base = structure(4);
+        base.palette.push(litestudio_schematic::BlockState::simple("minecraft:gold_block"));
+        base.states[3] = 2;
+        let mut now = base.clone();
+        now.positions.truncate(2);
+        now.states.truncate(2);
+        let t = item_totals(&base, &now);
+        assert_eq!((t.base, t.current), (4, 2));
+        assert_eq!(t.dropped, ["minecraft:gold_block"]);
+    }
+
+    #[test]
     fn history_follows_undo_redo_and_new_edits() {
         let mut d = doc(10);
         edit(&mut d, 8);
@@ -660,7 +702,7 @@ mod tests {
         jump(&mut d, -1);
         let link = WorkLink { id: "w".into(), name: "test".into(), created_at: 0, persisted: 0 };
         d.work_files(&store, "w").write().unwrap();
-        let (work, infos) = d.work_rows(&link);
+        let (work, infos) = d.work_rows(&link, &item_totals(&d.base, d.structure()));
         assert_eq!(work.head, 2);
         let paths: Vec<PathBuf> = infos.iter().map(|s| store.step_path("w", s.seq)).collect();
         let ctx = eframe::egui::Context::default();

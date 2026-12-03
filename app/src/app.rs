@@ -60,13 +60,15 @@ struct SaveTask {
     doc: u64,
     link: WorkLink,
     structure: Arc<Structure>,
-    job: Job<()>,
+    job: Job<crate::document::ItemTotals>,
 }
 
 /// What to open once the user has answered about unsaved changes.
 enum OpenTarget {
     File(PathBuf),
     Work(String),
+    /// A project's own copy of its schematic.
+    Project(String),
 }
 
 /// A file being written: for which document, with which content (and the
@@ -111,6 +113,8 @@ pub struct LitestudioApp {
     page: Page,
     doc: Option<Document>,
     loading: Option<Job<Document>>,
+    /// The file being loaded is a project's: the path to show for it.
+    loading_project: Option<PathBuf>,
     open_dialog: Option<Job<Option<PathBuf>>>,
     export_dialog: Option<Job<Option<PathBuf>>>,
     /// The export being chosen also starts a project.
@@ -164,6 +168,7 @@ impl LitestudioApp {
             page: Page::Home,
             doc: None,
             loading: None,
+            loading_project: None,
             open_dialog: None,
             export_dialog: None,
             export_starts_project: false,
@@ -194,6 +199,19 @@ impl LitestudioApp {
         }
         if let Some(e) = app.library.error.clone() {
             app.notifications.push(Level::Error, e);
+        }
+        // Survivatica moved (or was updated elsewhere): point the .litematic
+        // association at this executable again.
+        if !cfg!(test)
+            && let (Some(was), Some(exe)) = (app.settings.associated_exe.clone(), crate::file_assoc::current_exe())
+            && was != exe
+        {
+            app.settings.associated_exe = Some(exe.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = crate::file_assoc::register(&exe) {
+                    log::warn!("file association: {e}");
+                }
+            });
         }
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
@@ -350,7 +368,23 @@ impl LitestudioApp {
         match target {
             OpenTarget::File(path) => self.open(ctx, path),
             OpenTarget::Work(id) => self.open_work(ctx, &id),
+            OpenTarget::Project(id) => self.open_project(ctx, &id),
         }
+    }
+
+    /// Open the schematic a project builds, shown under the file that was
+    /// placed in the world (or the project's name).
+    fn open_project(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(store) = &self.library.store else { return };
+        let Some(p) = self.library.projects.iter().find(|p| p.id == id) else { return };
+        let target = store.project_target(id);
+        if !target.is_file() {
+            return self.notifications.push(Level::Error, format!("{}: the project's schematic is missing", p.name));
+        }
+        let name: String = p.name.chars().filter(|c| !"/\\:*?\"<>|".contains(*c)).collect();
+        let shown = p.schematic_path.clone().unwrap_or_else(|| store.project_dir(id).join(format!("{name}.litematic")));
+        self.open(ctx, target);
+        self.loading_project = Some(shown);
     }
 
     fn open_work(&mut self, ctx: &egui::Context, id: &str) {
@@ -366,6 +400,7 @@ impl LitestudioApp {
         if let Some(job) = &self.loading {
             job.cancel();
         }
+        self.loading_project = None;
         let (packs, generation) = self.bake_source();
         self.loading = Some(Job::spawn(format!("Loading {}", work.name), ctx, move |job| {
             Document::load_work(&work, infos, &base, &paths, packs.as_deref(), generation, job)
@@ -395,12 +430,17 @@ impl LitestudioApp {
             },
         };
         let files: WorkFiles = doc.work_files(store, &link.id);
-        let job = Job::spawn("Saving", ctx, move |_| files.write());
+        let (base, current) = (doc.base.clone(), doc.structure().clone());
+        let job = Job::spawn("Saving", ctx, move |_| {
+            files.write()?;
+            Ok(crate::document::item_totals(&base, &current))
+        });
         self.work_save = Some(SaveTask { doc: doc.id, link, structure: doc.structure().clone(), job });
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        self.loading_project = None;
         if let Some(job) = &self.loading {
             job.cancel();
         }
@@ -744,8 +784,8 @@ impl LitestudioApp {
             let SaveTask { doc: for_doc, link, structure, .. } = self.work_save.take().expect("polled above");
             let doc = self.doc.as_mut().filter(|d| d.id == for_doc);
             match (result, doc, &mut self.library.store) {
-                (Ok(()), Some(doc), Some(store)) => {
-                    let (work, steps) = doc.work_rows(&link);
+                (Ok(items), Some(doc), Some(store)) => {
+                    let (work, steps) = doc.work_rows(&link, &items);
                     match store.save_work(&work, &steps) {
                         Ok(()) => {
                             let first = doc.work.is_none();
@@ -801,8 +841,10 @@ impl LitestudioApp {
         }
     }
 
-    fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
-        if doc.work.is_none() {
+    fn on_loaded(&mut self, ctx: &egui::Context, mut doc: Document) {
+        if let Some(shown) = self.loading_project.take() {
+            doc.path = shown;
+        } else if doc.work.is_none() {
             self.settings.push_recent(doc.path.clone());
         }
         self.library.log(
@@ -839,7 +881,7 @@ impl LitestudioApp {
             self.layer_value = b.max.y - 1;
         }
         self.doc = Some(doc);
-        if self.page == Page::Home {
+        if self.page.standalone() {
             self.page = Page::Inspect;
         }
     }
@@ -877,6 +919,7 @@ impl LitestudioApp {
                 Action::NewProjectFromDoc => self.start_project(ctx, None, None),
                 Action::TrackDetected(key) => self.track_detected(ctx, &key),
                 Action::ReadNow(id) => self.tracker.read_now(&id),
+                Action::OpenProject(id) => self.request_open(ctx, OpenTarget::Project(id)),
                 a @ (Action::SaveProject(_)
                 | Action::AutoColor(_)
                 | Action::DeleteProject(_)
@@ -1814,6 +1857,10 @@ impl LitestudioApp {
 
     pub fn apply_for_test(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         self.apply(ctx, actions);
+    }
+
+    pub fn page_for_test(&self) -> Page {
+        self.page
     }
 
     pub fn library_for_test(&mut self) -> &mut Library {

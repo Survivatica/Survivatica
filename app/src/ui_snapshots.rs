@@ -429,4 +429,12 @@ fn ui_snapshot_projects() {
     harness.state_mut().navigate_for_test(Page::Home);
     harness.run_steps(3);
     save(&mut harness, "13-home-saved-works");
+
+    // A click on a project's preview opens its schematic in the viewer.
+    harness.state_mut().navigate_for_test(Page::Projects);
+    harness.state_mut().apply_for_test(&ctx, vec![Action::OpenProject(island.id.clone())]);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    assert_eq!(harness.state().structure_for_test().block_count() as u64, island.total_blocks);
+    assert_eq!(harness.state().page_for_test(), Page::Inspect);
+    save(&mut harness, "14-project-in-viewer");
 }

@@ -2,7 +2,7 @@
 //! the user can correct, add or delete) and what Survivatica changed in the
 //! schematic before the build.
 
-use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, RichText, Stroke, Vec2};
+use eframe::egui::{self, Align, Align2, FontId, Layout, RichText, Stroke, Vec2};
 use litestudio_store::{Link, Project, Reading, Session, SessionSource, Status, StepInfo};
 
 use super::{project_color, status_color, status_icon, status_label};
@@ -91,7 +91,7 @@ impl Dashboard {
         ui: &mut egui::Ui,
         cx: &mut PageContext,
         p: &Project,
-        preview: Option<&egui::TextureHandle>,
+        preview: Option<&super::Preview>,
     ) -> bool {
         self.load(cx, p);
         let mut stay = true;
@@ -166,19 +166,34 @@ impl Dashboard {
         stay
     }
 
-    fn hero(&mut self, ui: &mut egui::Ui, cx: &mut PageContext, p: &Project, preview: Option<&egui::TextureHandle>) {
+    fn hero(&mut self, ui: &mut egui::Ui, cx: &mut PageContext, p: &Project, preview: Option<&super::Preview>) {
         ui.horizontal_top(|ui| {
-            // Preview on its colour.
-            let side = 220.0;
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+            // Preview on its colour: a click opens the build in the viewer.
+            let side = 240.0;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+            let hovered = resp.hovered();
             ui.painter().rect_filled(rect, 18, project_color(p));
-            if let Some(tex) = preview {
-                ui.painter().image(
-                    tex.id(),
-                    rect.shrink(8.0),
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
+            if let Some(preview) = preview {
+                preview.paint(ui.painter(), rect, 0.08);
+            }
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().rect_stroke(rect, 18, Stroke::new(2.0, color::ACCENT), egui::StrokeKind::Inside);
+                let chip = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, rect.max.y - 24.0),
+                    Vec2::new(150.0, 26.0),
                 );
+                ui.painter().rect_filled(chip, 13, color::BG.gamma_multiply(0.85));
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{}  Open in the viewer", icons::CUBE),
+                    FontId::proportional(12.5),
+                    color::TEXT,
+                );
+            }
+            if resp.on_hover_text("Open this build in the 3D viewer").clicked() {
+                cx.push(Action::OpenProject(p.id.clone()));
             }
             ui.add_space(18.0);
             ui.vertical(|ui| {

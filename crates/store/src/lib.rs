@@ -65,7 +65,8 @@ pub struct Store {
 }
 
 /// Schema changes, applied in order; `PRAGMA user_version` counts those done.
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE works (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -166,7 +167,15 @@ CREATE TABLE dismissed (
     key TEXT PRIMARY KEY,
     t   INTEGER NOT NULL
 );
-"];
+",
+    r"
+-- Items a player needs for the schematic as opened and as saved, and the
+-- item types no longer needed at all (JSON list of item ids).
+ALTER TABLE works ADD COLUMN base_items INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE works ADD COLUMN items INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE works ADD COLUMN dropped_items TEXT NOT NULL DEFAULT '[]';
+",
+];
 
 impl Store {
     /// Open (or create) the data folder `root`.
@@ -287,6 +296,13 @@ mod tests {
         t.store.dismiss("x").unwrap();
         assert!(again.is_dismissed("x").unwrap());
         assert!(!again.is_dismissed("y").unwrap());
+    }
+
+    #[test]
+    fn every_migration_applies() {
+        let t = temp_store();
+        let v: usize = t.store.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, MIGRATIONS.len());
     }
 
     #[test]
