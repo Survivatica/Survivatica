@@ -438,3 +438,39 @@ fn ui_snapshot_projects() {
     assert_eq!(harness.state().page_for_test(), Page::Inspect);
     save(&mut harness, "14-project-in-viewer");
 }
+
+/// The settings page, one capture per section, with a schematic open (the
+/// rail shows every tool).
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_settings() {
+    use crate::pages::SettingsSection;
+
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .wgpu()
+        .build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    harness.state_mut().open_for_test(&ctx, sample);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    for (i, (section, name)) in [
+        (SettingsSection::General, "general"),
+        (SettingsSection::View, "view"),
+        (SettingsSection::Textures, "textures"),
+        (SettingsSection::Data, "data"),
+        (SettingsSection::Shortcuts, "shortcuts"),
+        (SettingsSection::About, "about"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        harness.state_mut().open_settings_for_test(section);
+        harness.run_steps(4);
+        save(&mut harness, &format!("20-settings-{i}-{name}"));
+    }
+}

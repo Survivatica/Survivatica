@@ -18,7 +18,7 @@ use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
     Action, InspectTool, Page, PageContext, ProgressTool, ProjectsPage, PruneTool, REPLACE_PREVIEW, ReplacePage,
-    SettingsWindow, SplitTool, ViewFilters, home,
+    SettingsPage, SettingsSection, SplitTool, ViewFilters, home,
 };
 use crate::projects::NewProject;
 use crate::resources::{self, IconKey, Resources};
@@ -135,7 +135,9 @@ pub struct LitestudioApp {
     prune: PruneTool,
     split: SplitTool,
     progress: ProgressTool,
-    settings_window: SettingsWindow,
+    settings_page: SettingsPage,
+    /// Where the settings page goes back to.
+    before_settings: Page,
     confirm: Option<Confirm>,
     show_help: bool,
     allow_close: bool,
@@ -186,7 +188,8 @@ impl LitestudioApp {
             replace: ReplacePage::default(),
             prune: PruneTool::default(),
             progress: ProgressTool::default(),
-            settings_window: SettingsWindow::default(),
+            settings_page: SettingsPage::default(),
+            before_settings: Page::Home,
             confirm: None,
             show_help: false,
             allow_close: false,
@@ -979,7 +982,7 @@ impl LitestudioApp {
                         self.export_dialog = Some(dialogs::save_schematic(ctx, name));
                     }
                 }
-                Action::OpenSettings => self.settings_window.open = true,
+                Action::OpenSettings(section) => self.open_settings(section),
                 Action::Locate(request) => {
                     self.drop_pending_preview();
                     if let Some(doc) = &mut self.doc {
@@ -1054,7 +1057,7 @@ impl LitestudioApp {
                 actions.push(Action::Undo);
             }
             if i.consume_shortcut(&cmd(Key::Comma)) {
-                actions.push(Action::OpenSettings);
+                actions.push(Action::OpenSettings(None));
             }
             if i.consume_key(Modifiers::NONE, Key::F1) {
                 self.show_help = !self.show_help;
@@ -1127,37 +1130,61 @@ impl LitestudioApp {
 
     // ---------------------------------------------------------------- layout
 
+    /// Go to the settings page (at `section`), remembering where to come back.
+    fn open_settings(&mut self, section: Option<SettingsSection>) {
+        if self.page != Page::Settings {
+            self.before_settings = self.page;
+            self.page = Page::Settings;
+            self.viewport.picking = false;
+        }
+        if let Some(s) = section {
+            self.settings_page.section = s;
+        }
+    }
+
+    fn close_settings(&mut self) {
+        let back = self.before_settings;
+        self.page = if back.standalone() || self.doc.is_some() { back } else { Page::Home };
+    }
+
+    /// The rail: home, then the tools for the open schematic in the order of
+    /// the workflow; at the bottom, what is about the whole app (projects,
+    /// settings).
     fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let has_doc = self.doc.is_some();
+        let mut page_button = |ui: &mut egui::Ui, page: Page, hint: &str| {
+            let enabled = page.standalone() || has_doc;
+            let selected = self.page == page && enabled;
+            let r = ui
+                .add_enabled_ui(enabled, |ui| nav_button(ui, page.icon(), selected))
+                .inner
+                .on_hover_text(format!("{}{hint}", page.title()))
+                .on_disabled_hover_text(format!("{}: open a schematic first", page.title()));
+            if r.clicked() {
+                if page == Page::Settings {
+                    actions.push(Action::OpenSettings(None));
+                } else {
+                    actions.push(Action::Navigate(page));
+                }
+            }
+            ui.add_space(4.0);
+        };
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
             ui.add(egui::Image::new(&self.resources.logo).fit_to_exact_size(Vec2::splat(36.0)))
                 .on_hover_text(crate::branding::NAME);
             ui.add_space(14.0);
-            let has_doc = self.doc.is_some();
-            for page in Page::ALL {
-                let glyph = page.icon();
-                let enabled = page.standalone() || has_doc;
-                let selected = self.page == page && enabled;
-                let r = ui
-                    .add_enabled_ui(enabled, |ui| nav_button(ui, glyph, selected))
-                    .inner
-                    .on_hover_text(page.title())
-                    .on_disabled_hover_text(format!("{}: open a schematic first", page.title()));
-                if r.clicked() {
-                    actions.push(Action::Navigate(page));
-                }
-                ui.add_space(4.0);
+            page_button(ui, Page::Home, " (Ctrl+1)");
+            rail_separator(ui);
+            for (i, page) in Page::TOOLS.into_iter().enumerate() {
+                page_button(ui, page, &format!(" (Ctrl+{})", i + 2));
             }
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(10.0);
-            if nav_button(ui, icons::KEYBOARD, self.show_help).on_hover_text("Keyboard shortcuts (F1)").clicked() {
-                self.show_help = !self.show_help;
-            }
-            ui.add_space(4.0);
-            if nav_button(ui, icons::GEAR, self.settings_window.open).on_hover_text("Settings (Ctrl+,)").clicked() {
-                actions.push(Action::OpenSettings);
-            }
+            page_button(ui, Page::Settings, " (Ctrl+,)");
+            page_button(ui, Page::Projects, " (Ctrl+7)");
+            rail_separator(ui);
         });
     }
 
@@ -1186,7 +1213,7 @@ impl LitestudioApp {
                             if delta < 0 { color::ACCENT } else { color::WARNING },
                         )
                         .on_hover_text(format!(
-                            "Since opening: {} → {} blocks",
+                            "Since opening: {} to {} blocks",
                             theme::format_count(doc.opened_blocks as u64),
                             theme::format_count(doc.structure().block_count() as u64)
                         ));
@@ -1369,7 +1396,7 @@ impl LitestudioApp {
                 let r = ui
                     .add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).color(c).size(12.0)).frame(false));
                 if r.on_hover_text("Minecraft textures: click for settings").clicked() {
-                    self.settings_window.open = true;
+                    self.open_settings(Some(SettingsSection::Textures));
                 }
             });
         });
@@ -1441,36 +1468,26 @@ impl LitestudioApp {
 
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
+        let mut all = false;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(24.0, 6.0)).striped(true).show(ui, |ui| {
-                for (keys, what) in [
-                    ("Ctrl+O", "Open a schematic"),
-                    ("Ctrl+S", "Save the work (with its history)"),
-                    ("Ctrl+E", "Export the schematic (.litematic)"),
-                    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                    ("Ctrl+,", "Settings"),
-                    ("V", "Orbit ↔ fly"),
-                    ("F", "Frame the build"),
-                    ("Double click (orbit)", "Rotate around the clicked block"),
-                    ("Ctrl+F", "Search the page"),
-                    ("Ctrl+1 … 7", "Home, Projects, Inspector, Clean up, Replace, Progress, Split"),
-                    ("Middle click / I", "Add the hovered block to the visible blocks (or remove it)"),
-                    ("Esc", "Cancel picking a block in the 3D view"),
-                    ("1 2 3 4", "Isometric, top, front, side view"),
-                    ("Page Up / Page Down", "Layer view: up / down"),
-                    ("WASD / ZQSD", "Fly: move"),
-                    ("Space / Shift", "Fly: up / down"),
-                    ("Ctrl", "Fly: speed up"),
-                    ("Mouse wheel", "Zoom (orbit) or speed (fly)"),
-                    ("F1", "This help"),
-                ] {
-                    ui.label(RichText::new(keys).monospace().color(color::ACCENT));
-                    ui.label(what);
+                for (group, keys) in crate::pages::SHORTCUTS {
+                    ui.label(RichText::new(*group).strong().color(color::TEXT_DIM));
                     ui.end_row();
+                    for (key, what) in *keys {
+                        ui.label(RichText::new(*key).monospace().color(color::ACCENT));
+                        ui.label(*what);
+                        ui.end_row();
+                    }
                 }
             });
+            ui.add_space(6.0);
+            all = ui.link("All shortcuts in the settings").clicked();
         });
-        self.show_help = open;
+        self.show_help = open && !all;
+        if all {
+            self.open_settings(Some(SettingsSection::Shortcuts));
+        }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -1575,7 +1592,7 @@ impl eframe::App for LitestudioApp {
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
                         Page::Prune => self.prune.panel(ui, &mut cx),
-                        Page::Home | Page::Projects | Page::Replace => {}
+                        Page::Home | Page::Projects | Page::Settings | Page::Replace => {}
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
@@ -1586,7 +1603,12 @@ impl eframe::App for LitestudioApp {
             cx.viewport.set_overlays(overlays);
         }
         let mut toolbar = None;
+        let mut leave_settings = false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(color::BG)).show(ui, |ui| {
+            if page == Page::Settings {
+                leave_settings = !self.settings_page.show(ui, cx.settings, cx.resources, cx.library);
+                return;
+            }
             if page == Page::Projects {
                 self.projects_page.show(ui, &mut cx);
                 return;
@@ -1638,15 +1660,18 @@ impl eframe::App for LitestudioApp {
             }
         }
 
-        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &self.library);
-        if let Some(dir) = self.settings_window.take_data_request() {
+        if leave_settings {
+            self.close_settings();
+        }
+        self.settings_page.poll(&mut self.settings, &self.resources);
+        if let Some(dir) = self.settings_page.take_data_request() {
             self.change_data_dir(dir);
         }
-        if self.settings_window.take_changed() {
+        if self.settings_page.take_changed() {
             self.apply_view_settings();
             ctx.set_zoom_factor(self.settings.ui_scale);
         }
-        if self.settings_window.take_resources_changed() {
+        if self.settings_page.take_resources_changed() {
             if self.settings.flat_colours {
                 self.resources.use_flat_colours();
             } else if !self.settings.resource_sources.is_empty() {
@@ -1654,7 +1679,7 @@ impl eframe::App for LitestudioApp {
             }
         }
         self.help_window(&ctx);
-        if self.settings_window.take_check_updates() {
+        if self.settings_page.take_check_updates() {
             self.check_updates(&ctx, true);
         }
         self.update_window(&ctx);
@@ -1745,6 +1770,14 @@ fn preview_banner(ctx: &egui::Context, rect: egui::Rect, label: &str, actions: &
                     });
                 });
         });
+}
+
+/// A short line between groups of the rail.
+fn rail_separator(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 9.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, color::BORDER));
+    ui.add_space(4.0);
 }
 
 fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response {
@@ -1857,6 +1890,10 @@ impl LitestudioApp {
 
     pub fn apply_for_test(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         self.apply(ctx, actions);
+    }
+
+    pub fn open_settings_for_test(&mut self, section: SettingsSection) {
+        self.open_settings(Some(section));
     }
 
     pub fn page_for_test(&self) -> Page {

@@ -67,7 +67,7 @@ fn textures(ui: &mut egui::Ui, cx: &mut PageContext) {
             ui.label(RichText::new(text).color(c));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button(format!("{}  Configure", icons::GEAR)).clicked() {
-                    cx.push(Action::OpenSettings);
+                    cx.push(Action::OpenSettings(Some(crate::pages::SettingsSection::Textures)));
                 }
             });
         });
