@@ -7,6 +7,7 @@
 //! textures), flat colours otherwise. Images go to `target/ui-snapshots/`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -186,6 +187,82 @@ fn ui_snapshots() {
     save(&mut harness, "07-home-recent");
 }
 
+/// Progress read from a world save: the build placed rotated in a synthetic
+/// world, 60 % built with a few wrong blocks, shown in each view mode.
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_world_progress() {
+    use litestudio_compare::{Mirror, Rotation, Transform};
+    use litestudio_schematic::BlockState;
+
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let base = Structure::from_litematic(&Litematic::read(&sample).unwrap()).unwrap();
+    let placed = Transform::new(Rotation::R90, Mirror::None, IVec3::new(500, 64, -300));
+    let bounds = placed.apply_box(&base.bounds().unwrap());
+    let mut blocks = Vec::new();
+    for x in bounds.min.x - 8..bounds.max.x + 8 {
+        for z in bounds.min.z - 8..bounds.max.z + 8 {
+            for y in 56..63 {
+                blocks.push((IVec3::new(x, y, z), BlockState::simple("stone")));
+            }
+            blocks.push((IVec3::new(x, 63, z), BlockState::simple("grass_block")));
+        }
+    }
+    for (&p, &s) in base.positions.iter().zip(&base.states) {
+        let at = placed.apply_pos(p);
+        match (p.x * 31 + p.y * 17 + p.z * 13).rem_euclid(10) {
+            0..6 => blocks.push((at, placed.apply_state(&base.palette[s as usize]))),
+            6 if p.y % 7 == 0 => blocks.push((at, BlockState::simple("cobblestone"))),
+            _ => {}
+        }
+    }
+    let world = std::env::temp_dir().join(format!("litestudio-snapshot-world-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&world);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+    litestudio_world::testutil::write_world(&world, &blocks, now - 40);
+
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 1700.0))
+        .wgpu()
+        .build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().open_for_test(&ctx, sample);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    harness.state_mut().navigate_for_test(Page::Progress);
+    harness.run_steps(2);
+    let center = (bounds.min + bounds.max) / 2 + IVec3::new(3, 0, -4);
+    harness.state_mut().read_world_for_test(&ctx, world.clone(), IVec3::new(center.x, 64, center.z));
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+    save(&mut harness, "10-progress-world");
+    for (mode, name) in [
+        (crate::pages::ViewMode::Everything, "11-progress-world-everything"),
+        (crate::pages::ViewMode::Built, "12-progress-world-built"),
+        (crate::pages::ViewMode::Remaining, "13-progress-world-remaining"),
+    ] {
+        harness.state_mut().progress_tool_for_test().show_for_test(mode);
+        harness.run_steps(3);
+        settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+        save(&mut harness, name);
+    }
+    // More is built, the game saves: a refresh only reads the chunks saved since.
+    for (&p, &s) in base.positions.iter().zip(&base.states) {
+        if (p.x * 31 + p.y * 17 + p.z * 13).rem_euclid(10) == 7 && p.y < 12 {
+            blocks.push((placed.apply_pos(p), placed.apply_state(&base.palette[s as usize])));
+        }
+    }
+    litestudio_world::testutil::write_world(&world, &blocks, now);
+    harness.state_mut().progress_tool_for_test().refresh_for_test(&ctx);
+    harness.run_steps(3);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.progress_busy_for_test());
+    save(&mut harness, "14-progress-world-refreshed");
+    std::fs::remove_dir_all(&world).unwrap();
+}
+
 /// The whole rules column of the replace page, in a tall window, then in a
 /// small one with every material listed (chips must wrap, nothing overflows).
 #[test]
@@ -219,4 +296,137 @@ fn replace_rules_at(size: egui::Vec2, name: &str, all_materials: bool) {
     }
     harness.run_steps(6);
     save(&mut harness, name);
+}
+
+/// Projects: three schematics from the user's downloads (skipped when
+/// absent) started as projects, the first with one edit, readings over a few
+/// days and a world link; the list, the dashboard and the statistics.
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_projects() {
+    use crate::pages::Action;
+    use litestudio_store::{NewReading, SessionSource, Status};
+
+    let downloads = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Téléchargements/schematics");
+    let files =
+        ["End Island v3", "Fortress deco v6", "Nether portal v1"].map(|n| downloads.join(format!("{n}.litematic")));
+    if files.iter().any(|f| !f.exists()) {
+        println!("sample schematics not found in {}", downloads.display());
+        return;
+    }
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .wgpu()
+        .build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    for (i, file) in files.iter().enumerate() {
+        harness.state_mut().open_for_test(&ctx, file.clone());
+        settle(&mut harness, |app| app.is_idle_for_test());
+        if i == 0 {
+            // One edit: the fifth most common block removed.
+            let mut s = (*harness.state().structure_for_test()).clone();
+            let mut counts = vec![0usize; s.palette.len()];
+            for &st in &s.states {
+                counts[st as usize] += 1;
+            }
+            let mut order: Vec<usize> = (1..counts.len()).collect();
+            order.sort_by_key(|&i| std::cmp::Reverse(counts[i]));
+            let target = order[4.min(order.len() - 1)] as u32;
+            let keep: Vec<bool> = s.states.iter().map(|&st| st != target).collect();
+            let mut k = 0;
+            s.positions.retain(|_| (keep[k], k += 1).0);
+            k = 0;
+            s.states.retain(|_| (keep[k], k += 1).0);
+            let label = format!("Deleted: {}", s.palette[target as usize].name());
+            harness
+                .state_mut()
+                .apply_for_test(&ctx, vec![Action::Edit { label, kind: "prune", structure: Arc::new(s) }]);
+            settle(&mut harness, |app| app.is_idle_for_test());
+        }
+        harness.state_mut().apply_for_test(&ctx, vec![Action::NewProjectFromDoc]);
+        settle(&mut harness, |app| app.is_idle_for_test());
+    }
+
+    let lib = harness.state_mut().library_for_test();
+    let find = |lib: &crate::library::Library, n: &str| {
+        lib.projects
+            .iter()
+            .find(|p| p.name.to_lowercase().contains(n))
+            .cloned()
+            .unwrap_or_else(|| panic!("project {n}"))
+    };
+    let island = find(lib, "end");
+    let portal = find(lib, "portal");
+    let store = lib.store.as_mut().unwrap();
+    let total = island.total_blocks;
+    let day = 86_400_000;
+    let t0 = litestudio_store::now_ms() - 6 * day;
+    let mut built = 0u64;
+    let mut ticks = 0i64;
+    for (session, (start, steps)) in [(0, 6), (day, 9), (3 * day, 5), (5 * day, 8)].into_iter().enumerate() {
+        for i in 0..steps {
+            let placed = (total / 60).max(1) + (i as u64 % 3) * 7;
+            let before = built;
+            built = (built + placed).min(total * 7 / 10);
+            ticks += 6 * 1200;
+            let first = session == 0 && i == 0;
+            let r = NewReading {
+                t: t0 + start + i * 6 * 60_000,
+                trigger: if first { "initial".into() } else { "live".into() },
+                built,
+                remaining: total - built,
+                wrong: 3,
+                extra: 0,
+                completion: built as f64 / total as f64,
+                play_ticks: Some(ticks),
+                placed: if first { 0 } else { built - before },
+                removed: u64::from(i % 4 == 0),
+                detail: serde_json::json!({}),
+                source: SessionSource::Live,
+                played_until: None,
+            };
+            store.record_reading(&island.id, &r).unwrap();
+        }
+    }
+    let link = litestudio_store::Link {
+        world_path: "/home/steve/.minecraft/saves/Survival".into(),
+        world_name: "Survival".into(),
+        dimension: "the_end".into(),
+        origin: [412, 63, -1290],
+        quarter_turns: 1,
+        mirror: "NONE".into(),
+        source: "litematica".into(),
+        linked_at: t0,
+    };
+    store.set_link(&island.id, Some(&link)).unwrap();
+    let mut done = portal.clone();
+    done.status = Status::Done;
+    done.built = done.total_blocks;
+    done.started_at = Some(t0 - 20 * day);
+    done.finished_at = Some(t0 - 2 * day);
+    done.last_reading_at = done.finished_at;
+    store.save_project(&done).unwrap();
+    lib.refresh();
+
+    harness.state_mut().navigate_for_test(Page::Projects);
+    harness.state_mut().projects_page_for_test().open_for_test(None, false);
+    harness.run_steps(4);
+    save(&mut harness, "10-projects");
+    harness.state_mut().projects_page_for_test().open_for_test(Some(&island.id), false);
+    harness.run_steps(4);
+    save(&mut harness, "11-project-dashboard");
+    harness.set_size(egui::vec2(1500.0, 2000.0));
+    harness.run_steps(4);
+    save(&mut harness, "11b-project-dashboard-full");
+    harness.set_size(egui::vec2(1500.0, 920.0));
+    harness.state_mut().projects_page_for_test().open_for_test(None, true);
+    harness.run_steps(4);
+    save(&mut harness, "12-statistics");
+    harness.state_mut().navigate_for_test(Page::Home);
+    harness.run_steps(3);
+    save(&mut harness, "13-home-saved-works");
 }

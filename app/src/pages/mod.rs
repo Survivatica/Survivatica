@@ -4,6 +4,7 @@
 pub mod home;
 mod inspect;
 mod progress;
+mod projects;
 mod prune;
 mod replace;
 mod settings;
@@ -19,12 +20,17 @@ use litestudio_schematic::{BlockBox, BlockState, Structure};
 
 pub use inspect::InspectTool;
 pub use progress::ProgressTool;
+#[cfg(test)]
+pub use progress::ViewMode;
+pub use progress::legacy_journal_path;
+pub use projects::ProjectsPage;
 pub use prune::PruneTool;
 pub use replace::{PREVIEW_LABEL as REPLACE_PREVIEW, ReplacePage, apply_mapping};
 pub use settings::SettingsWindow;
 pub use split::SplitTool;
 
 use crate::document::Document;
+use crate::library::Library;
 use crate::notifications::Level;
 use crate::resources::Resources;
 use crate::settings::Settings;
@@ -33,6 +39,7 @@ use crate::viewport::Viewport3d;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Home,
+    Projects,
     Inspect,
     Replace,
     Prune,
@@ -42,12 +49,19 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the rail's order.
-    pub const ALL: [Page; 6] = [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
+    pub const ALL: [Page; 7] =
+        [Page::Home, Page::Projects, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
+
+    /// Shown without an open schematic.
+    pub fn standalone(self) -> bool {
+        matches!(self, Page::Home | Page::Projects)
+    }
 
     /// The page's icon: the same in the rail, the panel heading and the home page.
     pub fn icon(self) -> &'static str {
         match self {
             Page::Home => crate::icons::HOUSE,
+            Page::Projects => crate::icons::KANBAN,
             Page::Inspect => crate::icons::CUBE,
             Page::Prune => crate::icons::BROOM,
             Page::Replace => crate::icons::SWAP,
@@ -59,6 +73,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Home => "Home",
+            Page::Projects => "Projects",
             Page::Inspect => "Inspector",
             Page::Replace => "Replace & simplify",
             Page::Prune => "Clean up",
@@ -74,17 +89,52 @@ pub enum Action {
     ForgetRecent(PathBuf),
     Navigate(Page),
     Notify(Level, String),
-    /// Replace the document content (undoable).
+    /// Replace the document content (undoable). `kind` names the tool, for
+    /// the history and the statistics.
     Edit {
         label: String,
+        kind: &'static str,
         structure: Arc<Structure>,
     },
+    /// Save the document and its whole history in the data folder.
+    SaveWork,
+    /// Open a saved work (by id).
+    OpenWork(String),
+    /// Delete a saved work and its files.
+    DeleteWork(String),
+    /// Record something in the local statistics.
+    LogEvent(&'static str, serde_json::Value),
+    /// Export, then follow the exported schematic as a project.
+    ExportAndStartProject,
+    /// Follow the open schematic as a project.
+    NewProjectFromDoc,
+    /// Follow a detected placement (by key) as a project, or never ask again.
+    TrackDetected(String),
+    IgnoreDetected(String),
+    /// Save a project's editable fields (name, status, colour, notes).
+    SaveProject(Box<litestudio_store::Project>),
+    /// Back to the colour picked from the preview.
+    AutoColor(String),
+    DeleteProject(String),
+    Unlink(String),
+    ReadNow(String),
+    SaveSession(litestudio_store::Session),
+    AddSession(String, litestudio_store::Session),
+    HideSession(i64, bool),
     Undo,
     Redo,
     /// Go this many steps back (negative) or forward in the history.
     Jump(isize),
     /// Show another structure instead of the document, or go back (`None`).
     Preview(Option<(String, Arc<Structure>)>),
+    /// A preview whose palette entries from `tint_from` on are drawn
+    /// tinted by `color` (sRGB).
+    PreviewTinted {
+        label: String,
+        structure: Arc<Structure>,
+        tint_from: u32,
+        color: [u8; 3],
+    },
     /// Save the current content as a new .litematic.
     ExportDialog,
     OpenSettings,
@@ -192,6 +242,8 @@ pub struct PageContext<'a> {
     pub gpu: &'a RenderState,
     pub settings: &'a mut Settings,
     pub resources: &'a mut Resources,
+    pub library: &'a Library,
+    pub tracker: &'a crate::tracker::Tracker,
     pub actions: &'a mut Vec<Action>,
 }
 

@@ -191,4 +191,39 @@ impl BakedPalette {
     pub fn occludes(&self, state: u32) -> bool {
         self.blocks[state as usize].occludes
     }
+
+    /// Multiply the colours of the entries `from..` by `color` (sRGB), e.g.
+    /// to tell "planned" blocks from built ones. Each tint they use gets a
+    /// tinted copy (past the 4096 tints the mesher can address, faces keep
+    /// their own tint).
+    pub fn tint_entries(&mut self, from: usize, color: [u8; 3]) {
+        const MAX_TINTS: usize = 4096;
+        let mul =
+            |c: [u8; 3]| -> [u8; 3] { std::array::from_fn(|i| (u16::from(c[i]) * u16::from(color[i]) / 255) as u8) };
+        let mut remap: Vec<Option<u16>> = vec![None; self.tints.len()];
+        let tints = &mut self.tints;
+        let mut get = |t: u16| -> u16 {
+            match remap.get(t as usize) {
+                Some(Some(n)) => *n,
+                Some(None) if tints.len() < MAX_TINTS => {
+                    tints.push(mul(tints[t as usize]));
+                    let n = (tints.len() - 1) as u16;
+                    remap[t as usize] = Some(n);
+                    n
+                }
+                _ => t,
+            }
+        };
+        for b in self.blocks.iter_mut().skip(from) {
+            if let Some(cube) = &mut b.cube {
+                for f in cube.iter_mut() {
+                    f.tint = get(f.tint);
+                }
+            }
+            for q in &mut b.quads {
+                q.tint = get(q.tint);
+            }
+            b.color = mul(b.color);
+        }
+    }
 }

@@ -29,6 +29,9 @@ pub struct Settings {
     pub check_updates: bool,
     /// Replace rules saved by the user: (name, rules).
     pub replace_presets: Vec<(String, litestudio_substitute::Config)>,
+    /// Where works, projects and statistics are kept (`None`: the default
+    /// `Documents/Survivatica`).
+    pub data_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -48,6 +51,7 @@ impl Default for Settings {
             split_floors: false,
             check_updates: true,
             replace_presets: Vec::new(),
+            data_dir: None,
         }
     }
 }

@@ -11,50 +11,77 @@ use eframe::egui_wgpu::RenderState;
 use litestudio_render::NavMode;
 use litestudio_schematic::{BlockBox, Structure};
 
-use crate::document::{DocView, Document, Preview};
+use crate::document::{DocView, Document, Preview, Step, WorkFiles, WorkLink};
 use crate::jobs::Job;
+use crate::library::Library;
 use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
-    Action, InspectTool, Page, PageContext, ProgressTool, PruneTool, REPLACE_PREVIEW, ReplacePage, SettingsWindow,
-    SplitTool, ViewFilters, home,
+    Action, InspectTool, Page, PageContext, ProgressTool, ProjectsPage, PruneTool, REPLACE_PREVIEW, ReplacePage,
+    SettingsWindow, SplitTool, ViewFilters, home,
 };
+use crate::projects::NewProject;
 use crate::resources::{self, IconKey, Resources};
 use crate::settings::Settings;
 use crate::theme::{self, color};
+use crate::tracker::{self, Tracker};
 use crate::viewport::{self, ViewPreset, Viewport3d};
 use crate::{dialogs, icons};
 
 /// Why a view is being (re)built in the background.
 #[derive(PartialEq)]
 enum ViewJob {
-    Commit(String),
+    /// Label, tool.
+    Commit(String, &'static str),
     /// Steps back (negative) or forward in the history.
     Jump(isize),
-    Preview(String),
+    /// Label, and palette entries to tint from (see [`DocView::build_tinted`]).
+    Preview(String, Option<(u32, [u8; 3])>),
     Rebake,
 }
 
 impl ViewJob {
     /// Changes the document's content: must not be replaced by another job.
     fn edits(&self) -> bool {
-        matches!(self, ViewJob::Commit(_) | ViewJob::Jump(_))
+        matches!(self, ViewJob::Commit(..) | ViewJob::Jump(_))
     }
 }
 
-/// A view being built for one document.
+/// A view being built for one document (with the history step, for an edit).
 struct ViewTask {
     kind: ViewJob,
     /// `Document::id` it was started for.
     doc: u64,
-    job: Job<DocView>,
+    job: Job<(DocView, Option<Step>)>,
 }
 
-/// A file being written: for which document, with which content.
+/// A work being saved: the files in the background, then the database.
+struct SaveTask {
+    doc: u64,
+    link: WorkLink,
+    structure: Arc<Structure>,
+    job: Job<()>,
+}
+
+/// What to open once the user has answered about unsaved changes.
+enum OpenTarget {
+    File(PathBuf),
+    Work(String),
+}
+
+/// A file being written: for which document, with which content (and the
+/// project to start with it).
 struct ExportTask {
     doc: u64,
     structure: Arc<Structure>,
+    project: Option<String>,
     job: Job<PathBuf>,
+}
+
+/// A project being created: its files in the background, then its rows.
+struct CreateTask {
+    link: Option<litestudio_store::Link>,
+    job: Job<litestudio_store::Project>,
 }
 
 /// New versions: the check at start-up, then the download.
@@ -72,8 +99,8 @@ struct Updater {
 
 /// A question that blocks until the user answers.
 enum Confirm {
-    /// Unsaved changes, then open this file.
-    Open(PathBuf),
+    /// Unsaved changes, then open this file or work.
+    Open(OpenTarget),
     /// Unsaved changes, then quit.
     Quit,
 }
@@ -86,7 +113,14 @@ pub struct LitestudioApp {
     loading: Option<Job<Document>>,
     open_dialog: Option<Job<Option<PathBuf>>>,
     export_dialog: Option<Job<Option<PathBuf>>>,
+    /// The export being chosen also starts a project.
+    export_starts_project: bool,
     export_write: Option<ExportTask>,
+    projects_page: ProjectsPage,
+    tracker: Tracker,
+    creating: Vec<CreateTask>,
+    work_save: Option<SaveTask>,
+    library: Library,
     view_job: Option<ViewTask>,
     viewport: Viewport3d,
     filters: ViewFilters,
@@ -115,6 +149,13 @@ impl LitestudioApp {
             cc.storage.and_then(|s| eframe::get_value::<Settings>(s, Settings::KEY)).unwrap_or_default().sanitized();
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
         let sources = if settings.flat_colours { Vec::new() } else { settings.resource_sources.clone() };
+        // Tests (UI snapshots) never touch the user's data folder.
+        let data_dir = if cfg!(test) {
+            std::env::temp_dir().join(format!("survivatica-test-{}", litestudio_store::new_id()))
+        } else {
+            settings.data_dir.clone().unwrap_or_else(crate::library::default_dir)
+        };
+        let library = Library::open(&data_dir);
         let mut app = Self {
             gpu,
             resources: Resources::new(&cc.egui_ctx, sources),
@@ -125,7 +166,13 @@ impl LitestudioApp {
             loading: None,
             open_dialog: None,
             export_dialog: None,
+            export_starts_project: false,
             export_write: None,
+            projects_page: ProjectsPage::default(),
+            tracker: Tracker::default(),
+            creating: Vec::new(),
+            work_save: None,
+            library,
             view_job: None,
             viewport: Viewport3d::default(),
             filters: ViewFilters::default(),
@@ -144,6 +191,9 @@ impl LitestudioApp {
         };
         if app.settings.check_updates {
             app.check_updates(&cc.egui_ctx, false);
+        }
+        if let Some(e) = app.library.error.clone() {
+            app.notifications.push(Level::Error, e);
         }
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
@@ -240,7 +290,7 @@ impl LitestudioApp {
                     let dirty = self.doc.as_ref().is_some_and(Document::is_dirty);
                     ui.add_enabled_ui(!dirty, |ui| {
                         if theme::primary_button(ui, format!("{}  Restart now", icons::ARROWS_CLOCKWISE))
-                            .on_disabled_hover_text("Export your changes first (Ctrl+S)")
+                            .on_disabled_hover_text("Save your changes first (Ctrl+S)")
                             .clicked()
                         {
                             restart = Some(exe.clone());
@@ -288,12 +338,65 @@ impl LitestudioApp {
         self.doc.as_ref().is_some_and(Document::is_dirty) || self.view_job.as_ref().is_some_and(|t| t.kind.edits())
     }
 
-    fn request_open(&mut self, ctx: &egui::Context, path: PathBuf) {
+    fn request_open(&mut self, ctx: &egui::Context, target: OpenTarget) {
         if self.has_unsaved_changes() {
-            self.confirm = Some(Confirm::Open(path));
+            self.confirm = Some(Confirm::Open(target));
         } else {
-            self.open(ctx, path);
+            self.open_target(ctx, target);
         }
+    }
+
+    fn open_target(&mut self, ctx: &egui::Context, target: OpenTarget) {
+        match target {
+            OpenTarget::File(path) => self.open(ctx, path),
+            OpenTarget::Work(id) => self.open_work(ctx, &id),
+        }
+    }
+
+    fn open_work(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(store) = &self.library.store else { return };
+        let loaded = (|| -> litestudio_store::Result<_> { Ok((store.work(id)?, store.work_steps(id)?)) })();
+        let (work, infos) = match loaded {
+            Ok((Some(w), steps)) => (w, steps),
+            Ok((None, _)) => return self.notifications.push(Level::Error, "This work doesn't exist any more"),
+            Err(e) => return self.notifications.push(Level::Error, e.to_string()),
+        };
+        let base = store.base_path(id);
+        let paths: Vec<PathBuf> = infos.iter().map(|s| store.step_path(id, s.seq)).collect();
+        if let Some(job) = &self.loading {
+            job.cancel();
+        }
+        let (packs, generation) = self.bake_source();
+        self.loading = Some(Job::spawn(format!("Loading {}", work.name), ctx, move |job| {
+            Document::load_work(&work, infos, &base, &paths, packs.as_deref(), generation, job)
+        }));
+    }
+
+    /// Save the document and its history as a work of the data folder.
+    fn save_work(&mut self, ctx: &egui::Context) {
+        if self.work_save.is_some() {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(store) = &self.library.store else {
+            let why = self.library.error.clone().unwrap_or_else(|| "no data folder".into());
+            return self.notifications.push(Level::Error, format!("Can't save: {why}"));
+        };
+        if self.view_job.as_ref().is_some_and(|t| t.kind.edits()) {
+            return self.notifications.push(Level::Info, "A change is in progress: save again in a moment");
+        }
+        let link = match &doc.work {
+            Some(w) => WorkLink { persisted: doc.steps().0.len(), ..w.clone() },
+            None => WorkLink {
+                id: litestudio_store::new_id(),
+                name: doc.title(),
+                created_at: litestudio_store::now_ms(),
+                persisted: doc.steps().0.len(),
+            },
+        };
+        let files: WorkFiles = doc.work_files(store, &link.id);
+        let job = Job::spawn("Saving", ctx, move |_| files.write());
+        self.work_save = Some(SaveTask { doc: doc.id, link, structure: doc.structure().clone(), job });
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
@@ -309,6 +412,10 @@ impl LitestudioApp {
 
     fn start_view_job(&mut self, ctx: &egui::Context, kind: ViewJob, structure: Arc<Structure>) {
         let Some(doc) = self.doc.as_ref().map(|d| d.id) else { return };
+        if kind.edits() && self.work_save.is_some() {
+            self.notifications.push(Level::Info, "Saving: try again in a moment");
+            return;
+        }
         // An edit being applied is never replaced: it would be lost.
         if self.view_job.as_ref().is_some_and(|t| t.kind.edits()) {
             if kind.edits() {
@@ -318,17 +425,30 @@ impl LitestudioApp {
         }
         let (packs, generation) = self.bake_source();
         let label = match &kind {
-            ViewJob::Commit(l) | ViewJob::Preview(l) => l.clone(),
+            ViewJob::Commit(l, _) | ViewJob::Preview(l, _) => l.clone(),
             ViewJob::Jump(-1) => "Undoing".into(),
             ViewJob::Jump(1) => "Redoing".into(),
             ViewJob::Jump(_) => "Going back in history".into(),
             ViewJob::Rebake => "Applying textures".into(),
         };
-        let job = Job::spawn(label, ctx, move |_| DocView::build(structure, packs.as_deref(), generation));
+        let tint = match &kind {
+            ViewJob::Preview(_, tint) => *tint,
+            _ => None,
+        };
+        // An edit also computes its history step, from the content it replaces.
+        let step_from = match &kind {
+            ViewJob::Commit(l, tool) => self.doc.as_ref().map(|d| (l.clone(), *tool, d.structure().clone())),
+            _ => None,
+        };
+        let job = Job::spawn(label, ctx, move |_| {
+            let view = DocView::build_tinted(structure.clone(), packs.as_deref(), generation, tint)?;
+            let step = step_from.map(|(label, tool, old)| Step::compute(label, tool, &old, &structure));
+            Ok((view, step))
+        });
         self.view_job = Some(ViewTask { kind, doc, job });
     }
 
-    fn export(&mut self, ctx: &egui::Context, path: PathBuf) {
+    fn export(&mut self, ctx: &egui::Context, path: PathBuf, start_project: bool) {
         let Some(doc) = &self.doc else { return };
         if self.export_write.is_some() {
             return;
@@ -336,18 +456,216 @@ impl LitestudioApp {
         let structure = doc.structure().clone();
         let names: Vec<String> = doc.regions.iter().map(|r| r.name.clone()).collect();
         let content = structure.clone();
-        let job = Job::spawn("Export", ctx, move |_| crate::document::write_litematic(&content, &names, path, true));
-        self.export_write = Some(ExportTask { doc: doc.id, structure, job });
+        // The file carries the project id: placed in a world, it is recognised.
+        let project = start_project.then(litestudio_store::new_id);
+        let id = project.clone();
+        let job = Job::spawn("Export", ctx, move |_| {
+            crate::document::write_litematic_stamped(&content, &names, path, true, id.as_deref())
+        });
+        self.export_write = Some(ExportTask { doc: doc.id, structure, project, job });
+    }
+
+    /// Start a project from the open document (`exported`: the file written
+    /// for it, `id`: the id stamped in it). Its work is saved first, so the
+    /// project keeps what was changed in Survivatica.
+    fn start_project(&mut self, ctx: &egui::Context, id: Option<String>, exported: Option<PathBuf>) {
+        if self.doc.as_ref().is_some_and(|d| d.work.is_none() || d.is_dirty()) {
+            self.save_work(ctx);
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some(store) = &self.library.store else { return };
+        let work_id =
+            self.work_save.as_ref().map(|t| t.link.id.clone()).or_else(|| doc.work.as_ref().map(|w| w.id.clone()));
+        let id = id.unwrap_or_else(litestudio_store::new_id);
+        let structure = doc.structure().clone();
+        let (packs, _) = self.bake_source();
+        let new = NewProject {
+            target_path: store.project_target(&id),
+            preview_path: store.project_preview(&id),
+            id,
+            name: match &doc.work {
+                Some(w) => w.name.clone(),
+                None => doc.title(),
+            },
+            region_names: doc.regions.iter().map(|r| r.name.clone()).collect(),
+            colors: Vec::new(),
+            work: work_id.map(|w| (w, doc.steps().1 as u32)),
+            schematic_path: exported,
+            structure,
+        };
+        let job = Job::spawn("Starting the project", ctx, move |_| {
+            let colors = crate::projects::palette_colors(&new.structure, packs.as_deref());
+            crate::projects::prepare(NewProject { colors, ..new })
+        });
+        self.creating.push(CreateTask { link: None, job });
+    }
+
+    /// Follow a placement detected in a world as a new project.
+    fn track_detected(&mut self, ctx: &egui::Context, key: &str) {
+        let Some(d) = self.tracker.take_detected(key) else { return };
+        let Some(store) = &self.library.store else { return };
+        let id = litestudio_store::new_id();
+        let (target_path, preview_path) = (store.project_target(&id), store.project_preview(&id));
+        let (packs, _) = self.bake_source();
+        let link = tracker::link_of(&d.placement, &d.world, d.dimension);
+        let name = if d.placement.name.is_empty() { d.identity.name.clone() } else { d.placement.name.clone() };
+        let file = d.placement.schematic.clone();
+        let job = Job::spawn("Starting the project", ctx, move |_| {
+            let lit = litestudio_schematic::Litematic::read(&file).map_err(|e| e.to_string())?;
+            let structure = Arc::new(Structure::from_litematic(&lit).map_err(|e| e.to_string())?);
+            let colors = crate::projects::palette_colors(&structure, packs.as_deref());
+            crate::projects::prepare(NewProject {
+                id,
+                name,
+                region_names: lit.regions.iter().map(|r| r.name.clone()).collect(),
+                colors,
+                work: None,
+                schematic_path: Some(file),
+                target_path,
+                preview_path,
+                structure,
+            })
+        });
+        self.creating.push(CreateTask { link: Some(link), job });
+    }
+
+    fn poll_projects(&mut self, ctx: &egui::Context) {
+        let mut i = 0;
+        while i < self.creating.len() {
+            let Some(result) = self.creating[i].job.poll() else {
+                i += 1;
+                continue;
+            };
+            let task = self.creating.remove(i);
+            let Some(store) = &self.library.store else { continue };
+            let saved = result.and_then(|p| {
+                store.save_project(&p).map_err(|e| e.to_string())?;
+                if let Some(l) = &task.link {
+                    store.set_link(&p.id, Some(l)).map_err(|e| e.to_string())?;
+                }
+                Ok(p)
+            });
+            match saved {
+                Ok(p) => {
+                    self.library.log("project_start", serde_json::json!({"project": p.id, "blocks": p.total_blocks}));
+                    self.library.refresh();
+                    self.projects_page.forget_preview(&p.id);
+                    self.tracker.read_now(&p.id);
+                    self.notifications.push(Level::Success, format!("Project started: {}", p.name));
+                }
+                Err(e) => self.notifications.push(Level::Error, format!("Couldn't start the project: {e}")),
+            }
+        }
+        for event in self.tracker.tick(ctx, &mut self.library) {
+            let (level, text) = match event {
+                tracker::Event::Linked { project, world } => {
+                    (Level::Success, format!("{project} found in {world}: followed from now on"))
+                }
+                tracker::Event::Detected(name) => {
+                    (Level::Info, format!("{name} was placed in a world: follow it from the Projects page"))
+                }
+                tracker::Event::Progress { project, placed, removed } => {
+                    let mut t = format!("{project}: +{} blocks", theme::format_count(placed));
+                    if removed > 0 {
+                        t.push_str(&format!(", −{}", theme::format_count(removed)));
+                    }
+                    (Level::Info, t)
+                }
+                tracker::Event::Finished(project) => (Level::Success, format!("{project} is finished!")),
+            };
+            self.notifications.push(level, text);
+        }
+    }
+
+    /// Apply an action on projects to the database.
+    fn project_action(&mut self, action: Action) {
+        let Some(store) = &self.library.store else { return };
+        let result = match action {
+            Action::SaveProject(p) => store.save_project(&p),
+            Action::AutoColor(id) => match store.project(&id) {
+                Ok(Some(mut p)) => {
+                    let png = crate::projects::read_png(&store.project_preview(&id));
+                    p.color = png.map(|(rgba, _)| crate::projects::auto_color(&rgba)).or(p.color);
+                    p.color_auto = true;
+                    store.save_project(&p)
+                }
+                other => other.map(|_| ()),
+            },
+            Action::DeleteProject(id) => {
+                self.tracker.reset(&id);
+                self.projects_page.forget_preview(&id);
+                store.delete_project(&id)
+            }
+            Action::Unlink(id) => {
+                self.tracker.reset(&id);
+                store.set_link(&id, None)
+            }
+            Action::SaveSession(s) => store.update_session(&s),
+            Action::AddSession(id, s) => store.add_session(&id, &s).map(|_| ()),
+            Action::HideSession(id, hidden) => store.set_session_hidden(id, hidden),
+            Action::IgnoreDetected(key) => {
+                self.tracker.take_detected(&key);
+                store.dismiss(&key)
+            }
+            _ => Ok(()),
+        };
+        if let Err(e) = result {
+            self.notifications.push(Level::Error, e.to_string());
+        }
+        self.library.refresh();
+    }
+
+    /// Use another data folder (`None`: the default one), copying the data
+    /// there when it holds none yet.
+    fn change_data_dir(&mut self, dir: Option<PathBuf>) {
+        let target = dir.clone().unwrap_or_else(crate::library::default_dir);
+        if self.library.root() == Some(target.as_path()) {
+            self.settings.data_dir = dir;
+            return;
+        }
+        if self.work_save.is_some() {
+            return self.notifications.push(Level::Info, "Saving: try again in a moment");
+        }
+        let old = self.library.root().map(Path::to_owned);
+        // Closing the database first writes everything into its file.
+        self.library = Library::default();
+        let db = litestudio_store::DB_FILE;
+        if !target.join(db).exists()
+            && let Some(old) = old.as_ref().filter(|o| o.join(db).exists())
+        {
+            if let Err(e) = crate::library::copy_data(old, &target) {
+                self.notifications.push(Level::Error, format!("Couldn't copy your data to {}: {e}", target.display()));
+                self.library = Library::open(old);
+                return;
+            }
+            self.notifications.push(
+                Level::Success,
+                format!("Data copied to {} (the old folder {} is kept)", target.display(), old.display()),
+            );
+        }
+        self.settings.data_dir = dir;
+        self.library = Library::open(&target);
+        if let Some(e) = self.library.error.clone() {
+            self.notifications.push(Level::Error, e);
+        }
+        // The open work may not be in that folder: it will be saved as a new one.
+        if let (Some(doc), Some(store)) = (&mut self.doc, &self.library.store)
+            && let Some(w) = &doc.work
+            && !matches!(store.work(&w.id), Ok(Some(_)))
+        {
+            doc.work = None;
+        }
     }
 
     // ---------------------------------------------------------------- polling
 
     fn poll_jobs(&mut self, ctx: &egui::Context) {
         self.poll_updates();
+        self.poll_projects(ctx);
         if let Some(result) = self.open_dialog.as_mut().and_then(Job::poll) {
             self.open_dialog = None;
             if let Ok(Some(path)) = result {
-                self.request_open(ctx, path);
+                self.request_open(ctx, OpenTarget::File(path));
             }
         }
         if let Some(result) = self.loading.as_mut().and_then(Job::poll) {
@@ -360,14 +678,27 @@ impl LitestudioApp {
         if let Some(result) = self.view_job.as_mut().and_then(|t| t.job.poll()) {
             let ViewTask { kind, doc: for_doc, .. } = self.view_job.take().expect("polled above");
             match (result, self.doc.as_mut().filter(|d| d.id == for_doc)) {
-                (Ok(view), Some(doc)) => {
+                (Ok((view, step)), Some(doc)) => {
                     match kind {
-                        ViewJob::Commit(label) => {
-                            doc.commit(label.clone(), view);
+                        ViewJob::Commit(label, tool) => {
+                            let step = step.expect("an edit computes its step");
+                            self.library.log(
+                                "edit",
+                                serde_json::json!({
+                                    "tool": tool,
+                                    "label": label,
+                                    "blocks_before": step.info.blocks_before,
+                                    "blocks_after": step.info.blocks_after,
+                                    "removed": step.info.removed(),
+                                    "changed": step.info.changed(),
+                                    "added": step.info.added(),
+                                }),
+                            );
+                            doc.commit(step, view);
                             self.notifications.push(Level::Success, label);
                         }
                         ViewJob::Jump(steps) => doc.finish_jump(steps, view),
-                        ViewJob::Preview(label) => doc.preview = Some(Preview { label, view }),
+                        ViewJob::Preview(label, _) => doc.preview = Some(Preview { label, view }),
                         ViewJob::Rebake => {
                             doc.view = view;
                             doc.preview = None;
@@ -381,12 +712,13 @@ impl LitestudioApp {
         }
         if let Some(result) = self.export_dialog.as_mut().and_then(Job::poll) {
             self.export_dialog = None;
+            let start = std::mem::take(&mut self.export_starts_project);
             if let Ok(Some(path)) = result {
-                self.export(ctx, path);
+                self.export(ctx, path, start);
             }
         }
         if let Some(result) = self.export_write.as_mut().and_then(|t| t.job.poll()) {
-            let ExportTask { doc: for_doc, structure, .. } = self.export_write.take().expect("polled above");
+            let ExportTask { doc: for_doc, structure, project, .. } = self.export_write.take().expect("polled above");
             match result {
                 Ok(path) => {
                     // What was written is the file's content now (still dirty if
@@ -395,18 +727,42 @@ impl LitestudioApp {
                         doc.mark_saved(path.clone(), structure);
                     }
                     self.settings.push_recent(path.clone());
-                    self.notifications.push(Level::Success, format!("Saved: {}", path.display()));
-                    // The question that asked for this export can go on.
-                    match self.confirm.take() {
-                        Some(Confirm::Quit) => {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        Some(Confirm::Open(next)) if !self.has_unsaved_changes() => self.open(ctx, next),
-                        other => self.confirm = other,
+                    self.library.log(
+                        "export",
+                        serde_json::json!({"file": path.display().to_string(), "blocks": structure_blocks(&self.doc)}),
+                    );
+                    self.notifications.push(Level::Success, format!("Exported: {}", path.display()));
+                    if project.is_some() {
+                        self.start_project(ctx, project, Some(path));
                     }
+                    self.after_save(ctx);
                 }
                 Err(e) => self.notifications.push(Level::Error, e),
+            }
+        }
+        if let Some(result) = self.work_save.as_mut().and_then(|t| t.job.poll()) {
+            let SaveTask { doc: for_doc, link, structure, .. } = self.work_save.take().expect("polled above");
+            let doc = self.doc.as_mut().filter(|d| d.id == for_doc);
+            match (result, doc, &mut self.library.store) {
+                (Ok(()), Some(doc), Some(store)) => {
+                    let (work, steps) = doc.work_rows(&link);
+                    match store.save_work(&work, &steps) {
+                        Ok(()) => {
+                            let first = doc.work.is_none();
+                            doc.mark_work_saved(link, structure);
+                            self.library.log(
+                                "save_work",
+                                serde_json::json!({"work": work.id, "steps": steps.len(), "head": work.head, "first": first}),
+                            );
+                            self.library.refresh();
+                            self.notifications.push(Level::Success, format!("Saved: {}", work.name));
+                            self.after_save(ctx);
+                        }
+                        Err(e) => self.notifications.push(Level::Error, format!("Couldn't save the work: {e}")),
+                    }
+                }
+                (Err(e), ..) => self.notifications.push(Level::Error, e),
+                _ => {}
             }
         }
         for event in self.resources.poll(ctx, !self.settings.flat_colours) {
@@ -433,8 +789,31 @@ impl LitestudioApp {
         }
     }
 
+    /// The question that asked for a save or an export can go on.
+    fn after_save(&mut self, ctx: &egui::Context) {
+        match self.confirm.take() {
+            Some(Confirm::Quit) if !self.has_unsaved_changes() => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(Confirm::Open(next)) if !self.has_unsaved_changes() => self.open_target(ctx, next),
+            other => self.confirm = other,
+        }
+    }
+
     fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
-        self.settings.push_recent(doc.path.clone());
+        if doc.work.is_none() {
+            self.settings.push_recent(doc.path.clone());
+        }
+        self.library.log(
+            "open",
+            serde_json::json!({
+                "file": doc.path.display().to_string(),
+                "work": doc.work.as_ref().map(|w| w.id.clone()),
+                "blocks": doc.structure().block_count(),
+                "load_ms": doc.load_time.as_millis() as u64,
+            }),
+        );
         // Whatever was being built belonged to the previous document.
         self.view_job = None;
         self.viewport.picking = false;
@@ -473,14 +852,48 @@ impl LitestudioApp {
                         self.open_dialog = Some(dialogs::open_schematic(ctx));
                     }
                 }
-                Action::Open(path) => self.request_open(ctx, path),
+                Action::Open(path) => self.request_open(ctx, OpenTarget::File(path)),
+                Action::OpenWork(id) => self.request_open(ctx, OpenTarget::Work(id)),
+                Action::SaveWork => self.save_work(ctx),
+                Action::DeleteWork(id) => {
+                    if self.doc.as_ref().and_then(|d| d.work.as_ref()).is_some_and(|w| w.id == id) {
+                        self.notifications.push(Level::Info, "This work is open: close it first");
+                    } else if let Some(store) = &mut self.library.store {
+                        match store.delete_work(&id) {
+                            Ok(()) => self.notifications.push(Level::Success, "Work deleted"),
+                            Err(e) => self.notifications.push(Level::Error, e.to_string()),
+                        }
+                        self.library.refresh();
+                    }
+                }
+                Action::LogEvent(kind, data) => self.library.log(kind, data),
+                Action::ExportAndStartProject => {
+                    self.export_starts_project = true;
+                    self.apply(ctx, vec![Action::ExportDialog]);
+                    if self.export_dialog.is_none() {
+                        self.export_starts_project = false;
+                    }
+                }
+                Action::NewProjectFromDoc => self.start_project(ctx, None, None),
+                Action::TrackDetected(key) => self.track_detected(ctx, &key),
+                Action::ReadNow(id) => self.tracker.read_now(&id),
+                a @ (Action::SaveProject(_)
+                | Action::AutoColor(_)
+                | Action::DeleteProject(_)
+                | Action::Unlink(_)
+                | Action::SaveSession(_)
+                | Action::AddSession(..)
+                | Action::HideSession(..)
+                | Action::IgnoreDetected(_)) => self.project_action(a),
                 Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
                 Action::Navigate(page) => {
                     self.page = page;
                     self.viewport.picking = false;
                 }
                 Action::Notify(level, text) => self.notifications.push(level, text),
-                Action::Edit { label, structure } => self.start_view_job(ctx, ViewJob::Commit(label), structure),
+                Action::Edit { label, kind, structure } => {
+                    self.start_view_job(ctx, ViewJob::Commit(label, kind), structure);
+                }
                 Action::Undo | Action::Redo | Action::Jump(_) => {
                     let steps = match action {
                         Action::Undo => -1,
@@ -496,7 +909,10 @@ impl LitestudioApp {
                     }
                 }
                 Action::Preview(Some((label, structure))) => {
-                    self.start_view_job(ctx, ViewJob::Preview(label), structure);
+                    self.start_view_job(ctx, ViewJob::Preview(label, None), structure);
+                }
+                Action::PreviewTinted { label, structure, tint_from, color } => {
+                    self.start_view_job(ctx, ViewJob::Preview(label, Some((tint_from, color))), structure);
                 }
                 Action::Preview(None) => {
                     self.drop_pending_preview();
@@ -545,19 +961,27 @@ impl LitestudioApp {
 
     /// A preview still being built would show up after it was closed.
     fn drop_pending_preview(&mut self) {
-        if self.view_job.as_ref().is_some_and(|t| matches!(t.kind, ViewJob::Preview(_))) {
+        if self.view_job.as_ref().is_some_and(|t| matches!(t.kind, ViewJob::Preview(..))) {
             self.view_job = None;
         }
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        // A world folder dropped on the progress page: follow the build in it.
+        if self.page == Page::Progress
+            && self.doc.is_some()
+            && let Some(world) = dropped.iter().find(|p| litestudio_world::is_world_dir(p))
+        {
+            self.progress.load_capture(ctx, world.clone());
+            return;
+        }
         if let Some(path) = dropped.into_iter().find(|p| is_litematic(p)) {
             // On the progress page, a dropped file is the survival capture.
             if self.page == Page::Progress && self.doc.is_some() {
                 self.progress.load_capture(ctx, path);
             } else {
-                self.request_open(ctx, path);
+                self.request_open(ctx, OpenTarget::File(path));
             }
         }
     }
@@ -575,6 +999,9 @@ impl LitestudioApp {
                 actions.push(Action::OpenDialog);
             }
             if i.consume_shortcut(&cmd(Key::S)) {
+                actions.push(Action::SaveWork);
+            }
+            if i.consume_shortcut(&cmd(Key::E)) {
                 actions.push(Action::ExportDialog);
             }
             if !typing && (i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y))) {
@@ -592,10 +1019,10 @@ impl LitestudioApp {
             if i.consume_shortcut(&cmd(Key::F)) {
                 search = true;
             }
-            // Ctrl+1…6: the pages, in the rail's order.
-            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+            // Ctrl+1…7: the pages, in the rail's order.
+            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7];
             for (key, page) in keys.into_iter().zip(Page::ALL) {
-                if i.consume_shortcut(&cmd(key)) && (page == Page::Home || has_doc) {
+                if i.consume_shortcut(&cmd(key)) && (page.standalone() || has_doc) {
                     actions.push(Action::Navigate(page));
                 }
             }
@@ -603,7 +1030,10 @@ impl LitestudioApp {
         if search {
             ctx.memory_mut(|m| m.request_focus(crate::pages::search_id()));
         }
-        if ctx.egui_wants_keyboard_input() || self.doc.is_none() || matches!(self.page, Page::Home | Page::Replace) {
+        if ctx.egui_wants_keyboard_input()
+            || self.doc.is_none()
+            || matches!(self.page, Page::Home | Page::Projects | Page::Replace)
+        {
             return;
         }
         let isolate = ctx.input(|i| i.key_pressed(Key::I) && !i.modifiers.command);
@@ -663,7 +1093,7 @@ impl LitestudioApp {
             let has_doc = self.doc.is_some();
             for page in Page::ALL {
                 let glyph = page.icon();
-                let enabled = page == Page::Home || has_doc;
+                let enabled = page.standalone() || has_doc;
                 let selected = self.page == page && enabled;
                 let r = ui
                     .add_enabled_ui(enabled, |ui| nav_button(ui, glyph, selected))
@@ -695,7 +1125,12 @@ impl LitestudioApp {
                 Some(doc) => {
                     ui.label(RichText::new(doc.title()).strong().size(15.0));
                     if doc.is_dirty() {
-                        ui.label(RichText::new("●").color(color::WARNING)).on_hover_text("Unexported changes");
+                        ui.label(RichText::new("•").size(18.0).color(color::WARNING))
+                            .on_hover_text("Unsaved changes (Ctrl+S)");
+                    }
+                    if let Some(w) = &doc.work {
+                        theme::badge(ui, format!("{}  Saved work", icons::FOLDER), color::INFO)
+                            .on_hover_text(format!("“{}” in the data folder, with its whole history", w.name));
                     }
                     ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
                     // What the edits changed since the file was opened.
@@ -742,12 +1177,42 @@ impl LitestudioApp {
                 }
                 let doc = self.doc.as_ref();
                 ui.add_enabled_ui(doc.is_some() && self.export_write.is_none(), |ui| {
+                    ui.menu_button(format!("{}  Export", icons::EXPORT), |ui| {
+                        if ui
+                            .add(egui::Button::new(format!("{}  Export…", icons::EXPORT)).shortcut_text("Ctrl+E"))
+                            .on_hover_text("Write the schematic (with your changes) to a .litematic for Litematica")
+                            .clicked()
+                        {
+                            actions.push(Action::ExportDialog);
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(
+                                self.library.store.is_some(),
+                                egui::Button::new(format!("{}  Export and start a project…", icons::KANBAN)),
+                            )
+                            .on_hover_text(
+                                "Export, then follow the build in survival: once placed with Litematica in a \
+                                 singleplayer world, it is linked to it automatically",
+                            )
+                            .clicked()
+                        {
+                            actions.push(Action::ExportAndStartProject);
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text("Write the schematic to a .litematic (Ctrl+E)");
+                });
+                ui.add_enabled_ui(doc.is_some() && self.work_save.is_none() && self.library.store.is_some(), |ui| {
                     if ui
-                        .button(format!("{}  Export", icons::FLOPPY_DISK))
-                        .on_hover_text("Save the schematic (with your changes) to a .litematic (Ctrl+S)")
+                        .button(format!("{}  Save", icons::FLOPPY_DISK))
+                        .on_hover_text(
+                            "Save your work and its whole history in the data folder, to reopen it later (Ctrl+S)",
+                        )
                         .clicked()
                     {
-                        actions.push(Action::ExportDialog);
+                        actions.push(Action::SaveWork);
                     }
                 });
                 ui.separator();
@@ -776,6 +1241,7 @@ impl LitestudioApp {
                     .as_ref()
                     .map(|j| (j.label.clone(), j.progress()))
                     .or_else(|| self.view_job.as_ref().map(|t| (t.job.label.clone(), -1.0)))
+                    .or_else(|| self.work_save.as_ref().map(|t| (t.job.label.clone(), -1.0)))
                     .or_else(|| self.split.progress().map(|p| ("Splitting".to_owned(), p)))
                     .or_else(|| self.resources.busy_label().map(|(l, p)| (l.to_owned(), p)))
                     .or_else(|| self.viewport.streaming_progress().map(|p| ("Building meshes".to_owned(), p)));
@@ -795,7 +1261,7 @@ impl LitestudioApp {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             match (&self.doc, self.viewport.hover) {
-                (Some(doc), Some(h)) if self.page != Page::Home => {
+                (Some(doc), Some(h)) if !self.page.standalone() => {
                     let view = doc.shown();
                     let state = view.structure.palette[h.state as usize].clone();
                     let color = view.palette.baked.get(h.state).color;
@@ -936,14 +1402,15 @@ impl LitestudioApp {
             egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(24.0, 6.0)).striped(true).show(ui, |ui| {
                 for (keys, what) in [
                     ("Ctrl+O", "Open a schematic"),
-                    ("Ctrl+S", "Export the schematic"),
+                    ("Ctrl+S", "Save the work (with its history)"),
+                    ("Ctrl+E", "Export the schematic (.litematic)"),
                     ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
                     ("Ctrl+,", "Settings"),
                     ("V", "Orbit ↔ fly"),
                     ("F", "Frame the build"),
                     ("Double click (orbit)", "Rotate around the clicked block"),
                     ("Ctrl+F", "Search the page"),
-                    ("Ctrl+1 … 6", "Home, Inspector, Clean up, Replace, Progress, Split"),
+                    ("Ctrl+1 … 7", "Home, Projects, Inspector, Clean up, Replace, Progress, Split"),
                     ("Middle click / I", "Add the hovered block to the visible blocks (or remove it)"),
                     ("Esc", "Cancel picking a block in the 3D view"),
                     ("1 2 3 4", "Isometric, top, front, side view"),
@@ -966,28 +1433,32 @@ impl LitestudioApp {
     fn confirm_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let Some(confirm) = &self.confirm else { return };
         let quitting = matches!(confirm, Confirm::Quit);
-        let (mut discard, mut cancel, mut export) = (false, false, false);
+        let (mut discard, mut cancel, mut export, mut save) = (false, false, false, false);
+        let can_save = self.library.store.is_some();
         egui::Modal::new(egui::Id::unique("confirm-unsaved")).show(ctx, |ui| {
-            ui.set_max_width(440.0);
+            ui.set_max_width(480.0);
             ui.horizontal(|ui| {
                 ui.label(theme::icon(icons::WARNING, 22.0).color(color::WARNING));
-                ui.heading("Unexported changes");
+                ui.heading("Unsaved changes");
             });
-            ui.label("The changes to this schematic haven't been saved to a file yet.");
+            ui.label("Save your work to reopen it later with its whole history, or export it as a .litematic.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                export = theme::primary_button(ui, format!("{}  Export…", icons::FLOPPY_DISK)).clicked();
-                discard = ui.button(if quitting { "Quit without exporting" } else { "Discard changes" }).clicked();
+                if can_save {
+                    save = theme::primary_button(ui, format!("{}  Save", icons::FLOPPY_DISK)).clicked();
+                }
+                export = ui.button(format!("{}  Export…", icons::EXPORT)).clicked();
+                discard = ui.button(if quitting { "Quit without saving" } else { "Discard changes" }).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
-        if export {
-            // The question stays until the export is written: then the app
-            // quits or opens the other file.
-            actions.push(Action::ExportDialog);
+        if save || export {
+            // The question stays until the work is saved or the file written:
+            // then the app quits or opens the other one.
+            actions.push(if save { Action::SaveWork } else { Action::ExportDialog });
         } else if discard {
             match self.confirm.take() {
-                Some(Confirm::Open(path)) => self.open(ctx, path),
+                Some(Confirm::Open(target)) => self.open_target(ctx, target),
                 Some(Confirm::Quit) => {
                     self.allow_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1026,7 +1497,7 @@ impl eframe::App for LitestudioApp {
             .frame(egui::Frame::new().fill(color::BG).inner_margin(egui::Margin::symmetric(12, 0)))
             .show(ui, |ui| self.status_bar(ui));
 
-        let workspace = self.doc.is_some() && self.page != Page::Home;
+        let workspace = self.doc.is_some() && !self.page.standalone();
         let busy = self.loading.is_some() || self.view_job.is_some();
         let page = self.page;
         let mut cx = PageContext {
@@ -1038,6 +1509,8 @@ impl eframe::App for LitestudioApp {
             gpu: &self.gpu,
             settings: &mut self.settings,
             resources: &mut self.resources,
+            library: &self.library,
+            tracker: &self.tracker,
             actions: &mut actions,
         };
         // Replace is a full page; the other tools sit beside the 3D view.
@@ -1059,7 +1532,7 @@ impl eframe::App for LitestudioApp {
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
                         Page::Prune => self.prune.panel(ui, &mut cx),
-                        Page::Home | Page::Replace => {}
+                        Page::Home | Page::Projects | Page::Replace => {}
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
@@ -1071,6 +1544,10 @@ impl eframe::App for LitestudioApp {
         }
         let mut toolbar = None;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(color::BG)).show(ui, |ui| {
+            if page == Page::Projects {
+                self.projects_page.show(ui, &mut cx);
+                return;
+            }
             if !workspace {
                 home::show(ui, &mut cx);
                 return;
@@ -1118,7 +1595,10 @@ impl eframe::App for LitestudioApp {
             }
         }
 
-        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources);
+        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &self.library);
+        if let Some(dir) = self.settings_window.take_data_request() {
+            self.change_data_dir(dir);
+        }
         if self.settings_window.take_changed() {
             self.apply_view_settings();
             ctx.set_zoom_factor(self.settings.ui_scale);
@@ -1233,6 +1713,10 @@ fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response 
     ui.add(button)
 }
 
+fn structure_blocks(doc: &Option<Document>) -> usize {
+    doc.as_ref().map_or(0, |d| d.structure().block_count())
+}
+
 fn is_litematic(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("litematic"))
 }
@@ -1279,6 +1763,12 @@ impl LitestudioApp {
         self.prune.is_busy_for_test()
     }
 
+    /// Read a world on the progress page, around `center`.
+    pub fn read_world_for_test(&mut self, ctx: &egui::Context, world: PathBuf, center: glam::IVec3) {
+        let base = self.doc.as_ref().expect("a document").structure().clone();
+        self.progress.read_world_for_test(ctx, &base, world, center);
+    }
+
     pub fn progress_busy_for_test(&self) -> bool {
         self.progress.is_busy_for_test()
     }
@@ -1299,6 +1789,8 @@ impl LitestudioApp {
             gpu: &self.gpu,
             settings: &mut self.settings,
             resources: &mut self.resources,
+            library: &self.library,
+            tracker: &self.tracker,
             actions: &mut actions,
         };
         self.split.start(&mut cx);
@@ -1320,9 +1812,27 @@ impl LitestudioApp {
         self.replace.colors_busy_for_test()
     }
 
+    pub fn apply_for_test(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
+        self.apply(ctx, actions);
+    }
+
+    pub fn library_for_test(&mut self) -> &mut Library {
+        &mut self.library
+    }
+
+    pub fn projects_page_for_test(&mut self) -> &mut ProjectsPage {
+        &mut self.projects_page
+    }
+
+    pub fn structure_for_test(&self) -> Arc<Structure> {
+        self.doc.as_ref().expect("a document").structure().clone()
+    }
+
     /// Nothing loading, meshing, splitting or baking.
     pub fn is_idle_for_test(&self) -> bool {
-        self.loading.is_none()
+        self.work_save.is_none()
+            && self.creating.is_empty()
+            && self.loading.is_none()
             && self.view_job.is_none()
             && self.locator.as_ref().is_none_or(|l| !l.searching())
             && self.viewport.streaming_progress().is_none()

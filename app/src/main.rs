@@ -9,12 +9,16 @@ mod dialogs;
 mod document;
 mod icons;
 mod jobs;
+mod library;
 mod locator;
 mod notifications;
 mod pages;
+mod projects;
 mod resources;
 mod settings;
 mod theme;
+mod timefmt;
+mod tracker;
 #[cfg(test)]
 mod ui_snapshots;
 mod update;

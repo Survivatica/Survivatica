@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "persistence"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 env_logger = "0.11.12"
 glam = "0.34.3"
 litestudio-assets = { version = "0.1.0", path = "../crates/assets" }
@@ -20,8 +21,10 @@ litestudio-mesh = { version = "0.1.0", path = "../crates/mesh" }
 litestudio-prune = { version = "0.1.0", path = "../crates/prune" }
 litestudio-render = { version = "0.1.0", path = "../crates/render" }
 litestudio-schematic = { version = "0.1.0", path = "../crates/schematic" }
+litestudio-store = { version = "0.1.0", path = "../crates/store" }
 litestudio-split = { version = "0.1.0", path = "../crates/split" }
 litestudio-substitute = { version = "0.1.0", path = "../crates/substitute" }
+litestudio-world = { version = "0.1.0", path = "../crates/world" }
 log = "0.4.35"
 png = "0.18.1"
 serde_json = "1.0.154"
@@ -39,4 +42,5 @@ winresource = "0.1"
 workspace = true
 
 [dev-dependencies]
+litestudio-world = { version = "0.1.0", path = "../crates/world", features = ["test-util"] }
 egui_kittest = { version = "0.37", features = ["wgpu", "snapshot", "eframe"] }

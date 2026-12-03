@@ -448,7 +448,7 @@ impl PruneTool {
                         format!("Deleted: {what} ({n} blocks)")
                     }
                 };
-                cx.push(Action::Edit { label, structure: o.kept.clone() });
+                cx.push(Action::Edit { label, kind: "prune", structure: o.kept.clone() });
                 self.show = Show::Schematic;
                 self.shown = None;
             }

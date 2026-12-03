@@ -1,0 +1,17 @@
+[package]
+name = "litestudio-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Local data of Survivatica: saved works, projects, survival progress and statistics (SQLite)"
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+uuid = { version = "1.26.1", features = ["v4"] }
+
+[lints]
+workspace = true
