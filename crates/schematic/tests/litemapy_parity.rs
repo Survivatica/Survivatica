@@ -8,7 +8,7 @@ use litestudio_schematic::{Litematic, Structure};
 use sha2::{Digest, Sha256};
 
 fn samples_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../shématics")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples")
 }
 
 #[test]

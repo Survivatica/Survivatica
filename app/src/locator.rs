@@ -17,7 +17,7 @@ use crate::theme::{self, color, format_count};
 use crate::viewport::Viewport3d;
 
 /// Label of the "after" preview shown by the locator.
-pub const AFTER_LABEL: &str = "Après remplacement";
+pub const AFTER_LABEL: &str = "After replacement";
 
 /// Blocks closer than this (in cells of this size) belong to the same zone.
 const CELL: i32 = 8;
@@ -146,7 +146,7 @@ pub struct Locator {
 impl Locator {
     pub fn new(ctx: &egui::Context, request: LocateRequest, structure: Arc<Structure>, revision: u64) -> Self {
         let ids: HashSet<String> = request.ids.into_iter().collect();
-        let job = Job::spawn("Recherche des blocs", ctx, move |_| Ok(find_zones(&structure, &ids)));
+        let job = Job::spawn("Finding blocks", ctx, move |_| Ok(find_zones(&structure, &ids)));
         Self {
             label: request.label,
             mapping: request.mapping,
@@ -234,37 +234,35 @@ impl Locator {
                             ui.separator();
                             if self.job.is_some() {
                                 ui.spinner();
-                                ui.label(RichText::new("Recherche des blocs…").color(color::TEXT_DIM));
+                                ui.label(RichText::new("Finding blocks…").color(color::TEXT_DIM));
                             } else if self.zones.is_empty() {
-                                ui.label(RichText::new("Aucun de ces blocs dans le build").color(color::TEXT_DIM));
+                                ui.label(RichText::new("None of these blocks in the build").color(color::TEXT_DIM));
                             } else {
                                 let n = self.zones.len();
                                 if ui
                                     .add_enabled(n > 1, egui::Button::new(theme::icon(icons::CARET_LEFT, 16.0)))
-                                    .on_hover_text("Zone précédente")
+                                    .on_hover_text("Previous zone")
                                     .clicked()
                                 {
                                     self.go(viewport, (self.current + n - 1) % n);
                                 }
                                 ui.label(RichText::new(format!("Zone {} / {n}", self.current + 1)).strong())
-                                    .on_hover_text(
-                                        "Zones du build qui contiennent ces blocs, les plus fournies d'abord",
-                                    );
+                                    .on_hover_text("Zones of the build that contain these blocks, fullest first");
                                 if ui
                                     .add_enabled(n > 1, egui::Button::new(theme::icon(icons::CARET_RIGHT, 16.0)))
-                                    .on_hover_text("Zone suivante")
+                                    .on_hover_text("Next zone")
                                     .clicked()
                                 {
                                     self.go(viewport, (self.current + 1) % n);
                                 }
                                 let z = &self.zones[self.current];
                                 ui.label(
-                                    RichText::new(format!("{} blocs", format_count(z.count as u64)))
+                                    RichText::new(format!("{} blocks", format_count(z.count as u64)))
                                         .color(color::TEXT_DIM),
                                 );
                                 if ui
                                     .button(theme::icon(icons::CROSSHAIR, 15.0))
-                                    .on_hover_text("Recentrer sur la zone (et refaire clignoter les blocs)")
+                                    .on_hover_text("Center on the zone (and flash the blocks again)")
                                     .clicked()
                                 {
                                     self.go(viewport, self.current);
@@ -273,10 +271,10 @@ impl Locator {
                             ui.separator();
                             if let Some(mapping) = &self.mapping {
                                 let mut after = self.after;
-                                ui.selectable_value(&mut after, false, "Actuel")
-                                    .on_hover_text("Les blocs tels qu'ils sont aujourd'hui");
-                                ui.selectable_value(&mut after, true, "Après")
-                                    .on_hover_text("Les blocs après le remplacement (aperçu, rien n'est modifié)");
+                                ui.selectable_value(&mut after, false, "Current")
+                                    .on_hover_text("The blocks as they are now");
+                                ui.selectable_value(&mut after, true, "After")
+                                    .on_hover_text("The blocks after replacement (preview, nothing changed yet)");
                                 if after != self.after {
                                     self.after = after;
                                     if after {
@@ -289,19 +287,19 @@ impl Locator {
                                 }
                                 ui.separator();
                             }
-                            ui.checkbox(&mut self.highlight, "Surbrillance")
-                                .on_hover_text("Garder les blocs encadrés (sinon ils clignotent 1 s à chaque zone)");
+                            ui.checkbox(&mut self.highlight, "Highlight")
+                                .on_hover_text("Keep the blocks outlined (otherwise they flash for 1 s at each zone)");
                             ui.separator();
                             if self.mapping.is_some()
                                 && ui
-                                    .button(format!("{}  Remplacement", icons::SWAP))
-                                    .on_hover_text("Revenir à la page de remplacement")
+                                    .button(format!("{}  Replace", icons::SWAP))
+                                    .on_hover_text("Back to the Replace page")
                                     .clicked()
                             {
                                 actions.push(Action::Navigate(Page::Replace));
                                 open = false;
                             }
-                            if ui.button(theme::icon(icons::X, 14.0)).on_hover_text("Fermer").clicked() {
+                            if ui.button(theme::icon(icons::X, 14.0)).on_hover_text("Close").clicked() {
                                 open = false;
                             }
                         });

@@ -20,16 +20,16 @@ use crate::theme::{self, color, format_count};
 use crate::viewport::OverlayBox;
 use crate::{dialogs, icons};
 
-const CANCELLED: &str = "Découpage annulé";
-const SELECTION_FILTER: &str = "Régions affichées";
+const CANCELLED: &str = "Split cancelled";
+const SELECTION_FILTER: &str = "Shown regions";
 /// Floating islands outlined at most.
 const MAX_ISLAND_BOXES: usize = 2000;
 
 /// Capacity presets: (slots, label, tooltip).
 const PRESETS: [(u32, &str, &str); 3] = [
-    (SHULKER_CAPACITY_SLOTS, "64 shulkers", "64 shulker boxes × 27 slots = 1 728 slots"),
-    (27 * 27, "27 shulkers", "27 shulker boxes × 27 slots = 729 slots (une shulker remplie de shulkers)"),
-    (27, "1 shulker", "Une seule shulker box : 27 slots"),
+    (SHULKER_CAPACITY_SLOTS, "64 shulkers", "64 shulker boxes × 27 slots = 1,728 slots"),
+    (27 * 27, "27 shulkers", "27 shulker boxes × 27 slots = 729 slots (a shulker full of shulkers)"),
+    (27, "1 shulker", "A single shulker box: 27 slots"),
 ];
 
 struct Outcome {
@@ -138,7 +138,7 @@ impl SplitTool {
         cx.settings.split_fluids_as_buckets = self.fluids_as_buckets;
         cx.settings.split_floors = self.floors;
         self.selected.clear();
-        self.job = Some(Job::spawn("Découpage", &cx.ctx, move |job| {
+        self.job = Some(Job::spawn("Split", &cx.ctx, move |job| {
             let t = Instant::now();
             let result = litestudio_split::split(
                 &structure,
@@ -166,9 +166,9 @@ impl SplitTool {
             match r {
                 Ok(o) => {
                     let (level, msg) = if o.verify.ok {
-                        (Level::Success, format!("{} régions, vérification exacte OK", o.result.regions.len()))
+                        (Level::Success, format!("{}, exact check OK", plural(o.result.regions.len(), "region")))
                     } else {
-                        (Level::Error, format!("Vérification échouée : {}", o.verify.errors.join(" ; ")))
+                        (Level::Error, format!("Check failed: {}", o.verify.errors.join("; ")))
                     };
                     cx.notify(level, msg);
                     self.selected.clear();
@@ -270,7 +270,7 @@ impl SplitTool {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             // Settings fold away once there is a result, to leave room for the regions.
             let has_result = self.outcome.is_some();
-            egui::CollapsingHeader::new(RichText::new(format!("{}  Réglages", icons::SLIDERS_HORIZONTAL)).strong())
+            egui::CollapsingHeader::new(RichText::new(format!("{}  Settings", icons::SLIDERS_HORIZONTAL)).strong())
                 .id_salt(("split-settings", has_result))
                 .default_open(!has_result)
                 .show(ui, |ui| self.params_ui(ui, cx));
@@ -285,13 +285,13 @@ impl SplitTool {
             // Not while an export of the current result is being chosen or written.
             let exporting = self.dialog.is_some() || self.writing.is_some();
             ui.add_enabled_ui(self.job.is_none() && !cx.busy && !exporting, |ui| {
-                let label = if self.outcome.is_some() { "Redécouper" } else { "Découper" };
+                let label = if self.outcome.is_some() { "Split again" } else { "Split" };
                 if theme::primary_button(ui, format!("{}  {label}", icons::SCISSORS)).clicked() {
                     self.start(cx);
                 }
             });
             if let Some(job) = &self.job {
-                if ui.button(format!("{}  Annuler", icons::STOP)).clicked() {
+                if ui.button(format!("{}  Cancel", icons::STOP)).clicked() {
                     job.cancel();
                 }
                 ui.add(egui::ProgressBar::new(job.progress()).show_percentage().animate(true));
@@ -303,28 +303,28 @@ impl SplitTool {
             }
             let busy = self.dialog.is_some() || self.writing.is_some();
             ui.add_enabled_ui(!busy, |ui| {
-                ui.menu_button(RichText::new(format!("{}  Exporter…", icons::FLOPPY_DISK)).size(14.0), |ui| {
+                ui.menu_button(RichText::new(format!("{}  Export…", icons::FLOPPY_DISK)).size(14.0), |ui| {
                     if ui
-                        .button(format!("{}  Tout, dans un fichier", icons::FLOPPY_DISK))
-                        .on_hover_text("Un seul .litematic avec toutes les régions Region_001…")
+                        .button(format!("{}  Everything, in one file", icons::FLOPPY_DISK))
+                        .on_hover_text("A single .litematic with all the regions Region_001…")
                         .clicked()
                     {
-                        let name = format!("{}_survie.litematic", stem(&doc.path));
+                        let name = format!("{}_survival.litematic", stem(&doc.path));
                         self.dialog = Some((ExportKind::All, dialogs::save_schematic(&cx.ctx, name)));
                         ui.close();
                     }
                     let sel: Vec<usize> = self.selected.iter().copied().collect();
-                    let shown = format!("{}  Les {} régions affichées", icons::SELECTION_ALL, sel.len());
+                    let shown = format!("{}  The {} shown regions", icons::SELECTION_ALL, sel.len());
                     if ui
                         .add_enabled(!sel.is_empty(), egui::Button::new(shown))
-                        .on_disabled_hover_text("Affiche d'abord des régions (clic ou case dans la liste)")
+                        .on_disabled_hover_text("Show some regions first (click or checkbox in the list)")
                         .clicked()
                     {
                         let name = format!("{}_regions.litematic", stem(&doc.path));
                         self.dialog = Some((ExportKind::Selection(sel), dialogs::save_schematic(&cx.ctx, name)));
                         ui.close();
                     }
-                    if ui.button(format!("{}  Un fichier par région", icons::FILES)).clicked() {
+                    if ui.button(format!("{}  One file per region", icons::FILES)).clicked() {
                         self.dialog = Some((ExportKind::PerRegion, dialogs::pick_folder(&cx.ctx)));
                         ui.close();
                     }
@@ -337,7 +337,7 @@ impl SplitTool {
     }
 
     fn params_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
-        theme::section_title(ui, icons::PACKAGE, "Capacité par étape");
+        theme::section_title(ui, icons::PACKAGE, "Capacity per step");
         theme::card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (slots, label, tip) in PRESETS {
@@ -356,22 +356,22 @@ impl SplitTool {
             });
         });
         ui.add_space(8.0);
-        theme::section_title(ui, icons::BOUNDING_BOX, "Forme des régions");
+        theme::section_title(ui, icons::BOUNDING_BOX, "Region shape");
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(!self.floors, format!("{}  Secteurs, à pied", icons::FOOTPRINTS))
+                    .selectable_label(!self.floors, format!("{}  Sectors (walkable)", icons::FOOTPRINTS))
                     .on_hover_text(
-                        "Chaque région est un morceau de la carte, du sol jusqu'en haut : tout est accessible à pied \
-                         pendant la construction (recommandé).",
+                        "Each region is a piece of the map, from the ground to the top: everything can be reached on \
+                         foot while building (recommended).",
                     )
                     .clicked()
                 {
                     self.floors = false;
                 }
                 if ui
-                    .selectable_label(self.floors, format!("{}  Étages", icons::STACK_SIMPLE))
-                    .on_hover_text("Chaque région est une couche horizontale, qui peut couvrir toute la carte.")
+                    .selectable_label(self.floors, format!("{}  Floors", icons::STACK_SIMPLE))
+                    .on_hover_text("Each region is a horizontal layer, which can cover the whole map.")
                     .clicked()
                 {
                     self.floors = true;
@@ -384,19 +384,19 @@ impl SplitTool {
         )
         .default_open(false)
         .show(ui, |ui| {
-            ui.checkbox(&mut self.limit_span, "Limiter l'étendue horizontale").on_hover_text(
-                "Évite les régions trop étalées (moins de trajets), au prix de quelques régions en plus.",
+            ui.checkbox(&mut self.limit_span, "Limit the horizontal span").on_hover_text(
+                "Avoids regions that are too spread out (less walking), at the cost of a few more regions.",
             );
             ui.add_enabled_ui(self.limit_span, |ui| {
-                ui.add(egui::Slider::new(&mut self.max_span, 8..=512).suffix(" blocs").logarithmic(true));
+                ui.add(egui::Slider::new(&mut self.max_span, 8..=512).suffix(" blocks").logarithmic(true));
             });
-            ui.checkbox(&mut self.fluids_as_buckets, "Compter l'eau et la lave en seaux").on_hover_text(
-                "Par défaut, les fluides sont ignorés (sources infinies). En seaux, chaque source prend un slot.",
+            ui.checkbox(&mut self.fluids_as_buckets, "Count water and lava as buckets").on_hover_text(
+                "By default, fluids are ignored (infinite sources). As buckets, each source takes a slot.",
             );
         });
         if cx.doc.is_some_and(|d| d.preview.is_some()) {
             ui.label(
-                RichText::new("Le découpage porte sur la schematic, pas sur l'aperçu affiché.")
+                RichText::new("The split works on the schematic, not on the preview shown.")
                     .color(color::WARNING)
                     .size(12.5),
             );
@@ -407,8 +407,8 @@ impl SplitTool {
         let Some(o) = &self.outcome else {
             ui.label(
                 RichText::new(
-                    "Chaque région est une boîte qui ne chevauche aucune autre, et qui tient dans la capacité choisie. \
-                     L'ordre des régions est l'ordre de construction : on ne construit jamais au-dessus d'une région pas encore faite.",
+                    "Each region is a box that overlaps no other and fits in the chosen capacity. \
+                     The region order is the build order: you never build on top of a region that isn't done yet.",
                 )
                 .color(color::TEXT_FAINT)
                 .size(12.5),
@@ -418,33 +418,27 @@ impl SplitTool {
         if cx.doc.is_some_and(|d| d.revision != o.revision) {
             ui.horizontal(|ui| {
                 ui.label(theme::icon(icons::WARNING, 16.0).color(color::WARNING));
-                ui.label(
-                    RichText::new("La schematic a changé depuis ce découpage : relance-le.").color(color::WARNING),
-                );
+                ui.label(RichText::new("The schematic changed since this split: run it again.").color(color::WARNING));
             });
         }
         let r = &o.result;
         let total: u64 = r.regions.iter().map(|x| u64::from(x.slots)).sum();
         let fill = total as f32 / (r.regions.len().max(1) as f32 * r.capacity as f32);
         ui.horizontal(|ui| {
-            stat(ui, &r.regions.len().to_string(), "régions", None);
+            stat(ui, &r.regions.len().to_string(), "regions", None);
             stat(
                 ui,
                 &r.lower_bound.to_string(),
                 "minimum",
-                Some("Aucun découpage ne peut faire moins : ceil(slots totaux / capacité)."),
+                Some("No split can do better: ceil(total slots / capacity)."),
             );
-            stat(ui, &format!("{:.0} %", fill * 100.0), "remplissage", None);
+            stat(ui, &format!("{:.0}%", fill * 100.0), "fill", None);
         });
         ui.add_space(4.0);
         let (glyph, c, text) = if o.verify.ok {
-            (
-                icons::CHECK_CIRCLE,
-                color::ACCENT,
-                format!("Reconstruction exacte vérifiée ({:.2} s)", o.elapsed.as_secs_f32()),
-            )
+            (icons::CHECK_CIRCLE, color::ACCENT, format!("Exact rebuild verified ({:.2} s)", o.elapsed.as_secs_f32()))
         } else {
-            (icons::WARNING, color::ERROR, format!("Vérification échouée : {}", o.verify.errors.join(" ; ")))
+            (icons::WARNING, color::ERROR, format!("Check failed: {}", o.verify.errors.join("; ")))
         };
         ui.horizontal(|ui| {
             ui.label(theme::icon(glyph, 15.0).color(c));
@@ -453,15 +447,14 @@ impl SplitTool {
 
         // Region list
         ui.add_space(10.0);
-        theme::section_title(ui, icons::LIST_BULLETS, "Régions, dans l'ordre de construction");
+        theme::section_title(ui, icons::LIST_BULLETS, "Regions, in build order");
         let islands: usize = r.regions.iter().map(|x| x.islands.len()).sum();
         if islands > 0 {
             ui.label(
                 RichText::new(format!(
-                    "{}  {islands} îlot{} flottant{} (encadrés en orange) : des blocs qui ne touchent ni le sol ni une \
-                     région déjà construite, il faudra un échafaudage.",
+                    "{}  {islands} floating island{} (outlined in orange): blocks that touch neither the ground nor an \
+                     already built region, you will need scaffolding.",
                     icons::WARNING,
-                    if islands > 1 { "s" } else { "" },
                     if islands > 1 { "s" } else { "" },
                 ))
                 .color(color::WARNING)
@@ -470,13 +463,11 @@ impl SplitTool {
         }
         ui.horizontal(|ui| {
             let all = self.selected.is_empty();
-            if ui.add_enabled(!all, egui::Button::new(format!("{}  Tout afficher", icons::EYE)).small()).clicked() {
+            if ui.add_enabled(!all, egui::Button::new(format!("{}  Show all", icons::EYE)).small()).clicked() {
                 select(&mut self.selected, &mut self.reframe, BTreeSet::new());
             }
-            ui.checkbox(&mut self.show_boxes, "Contours");
-            ui.label(
-                RichText::new("Clic : cette région seule · case : en ajouter").color(color::TEXT_FAINT).size(11.5),
-            );
+            ui.checkbox(&mut self.show_boxes, "Outlines");
+            ui.label(RichText::new("Click: this region alone · checkbox: add it").color(color::TEXT_FAINT).size(11.5));
         });
         ui.add_space(2.0);
         let modifiers = ui.input(|i| i.modifiers);
@@ -494,7 +485,7 @@ impl SplitTool {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let mut on = selected;
-                    if ui.checkbox(&mut on, "").on_hover_text("Ajouter à / retirer de l'affichage").changed() {
+                    if ui.checkbox(&mut on, "").on_hover_text("Add to / remove from the view").changed() {
                         checked = Some(i);
                     }
                     // The rest of the row is one click target, laid out under
@@ -512,9 +503,8 @@ impl SplitTool {
                             if !reg.islands.is_empty() {
                                 ui.label(theme::icon(icons::WARNING, 13.0).color(color::WARNING)).on_hover_text(
                                     format!(
-                                        "{} îlot{} flottant{} : échafaudage nécessaire",
+                                        "{} floating island{}: scaffolding needed",
                                         reg.islands.len(),
-                                        if reg.islands.len() > 1 { "s" } else { "" },
                                         if reg.islands.len() > 1 { "s" } else { "" }
                                     ),
                                 );
@@ -536,7 +526,7 @@ impl SplitTool {
                         .response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!(
-                            "{} blocs · clic : n'afficher que cette région",
+                            "{} blocks · click: show only this region",
                             format_count(reg.blocks.len() as u64)
                         ))
                         .clicked();
@@ -583,17 +573,17 @@ impl SplitTool {
             let lines = merged_materials(r, &self.selected);
             let slots: u64 = lines.iter().map(MaterialLine::slots).sum();
             let title = if self.selected.len() == 1 {
-                format!("Matériaux · {}", r.regions[*self.selected.first().expect("non-empty")].name)
+                format!("Materials · {}", r.regions[*self.selected.first().expect("non-empty")].name)
             } else {
-                format!("Matériaux · {} régions", self.selected.len())
+                format!("Materials · {} regions", self.selected.len())
             };
             theme::section_title(ui, icons::PACKAGE, &title);
             theme::card(ui, |ui| {
                 theme::kv(ui, "Slots", format_count(slots));
                 theme::kv(ui, "Shulker boxes", format!("{:.1}", slots as f32 / 27.0));
-                if ui.button(format!("{}  Copier la liste", icons::EXPORT)).clicked() {
+                if ui.button(format!("{}  Copy list", icons::EXPORT)).clicked() {
                     ui.ctx().copy_text(material_list_text(&title, &lines));
-                    cx.notify(Level::Info, "Liste des matériaux copiée");
+                    cx.notify(Level::Info, "Material list copied");
                 }
                 ui.add_space(4.0);
                 egui::Grid::new("materials").num_columns(3).striped(true).spacing(Vec2::new(10.0, 4.0)).show(
@@ -614,6 +604,11 @@ impl SplitTool {
             });
         }
     }
+}
+
+/// "1 region", "3 regions".
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
 }
 
 /// Show only `regions` (all when empty) and frame them.
@@ -665,15 +660,15 @@ fn region_color(i: usize) -> egui::Rgba {
     egui::ecolor::Hsva::new(h, 0.65, 0.95, 1.0).into()
 }
 
-/// "1234" with stack 64 -> "19 stacks de 64 + 18"
+/// "1234" with stack 64 -> "19 stacks of 64 + 18"
 fn stacks_text(m: &MaterialLine) -> String {
     let stack = u64::from(m.stack_size);
     let (full, rest) = (m.quantity / stack, m.quantity % stack);
     let shulkers = slots_for(m.quantity, m.stack_size) as f32 / 27.0;
     let base = match (full, rest) {
-        (0, r) => format!("{r} (stack de {stack})"),
-        (f, 0) => format!("{f} stacks de {stack}"),
-        (f, r) => format!("{f} stacks de {stack} + {r}"),
+        (0, r) => format!("{r} (stack of {stack})"),
+        (f, 0) => format!("{f} stacks of {stack}"),
+        (f, r) => format!("{f} stacks of {stack} + {r}"),
     };
     format!("{base} · {shulkers:.1} shulker")
 }
@@ -707,15 +702,15 @@ fn write_job(ctx: &egui::Context, kind: ExportKind, path: PathBuf, o: &Outcome) 
             ExportKind::All => {
                 let path = with_ext(path);
                 all.write(&path).map_err(|e| e.to_string())?;
-                Ok(format!("Enregistré : {}", path.display()))
+                Ok(format!("Saved: {}", path.display()))
             }
             ExportKind::Selection(indices) => {
                 let path = with_ext(path);
                 let regions = indices.iter().filter_map(|&i| all.regions.get(i).cloned()).collect();
-                subset(regions, format!("{base} ({} régions)", indices.len()))
+                subset(regions, format!("{base} ({} regions)", indices.len()))
                     .write(&path)
                     .map_err(|e| e.to_string())?;
-                Ok(format!("{} régions enregistrées : {}", indices.len(), path.display()))
+                Ok(format!("{} saved: {}", plural(indices.len(), "region"), path.display()))
             }
             ExportKind::PerRegion => {
                 for region in &all.regions {
@@ -724,7 +719,7 @@ fn write_job(ctx: &egui::Context, kind: ExportKind, path: PathBuf, o: &Outcome) 
                         .write(&file)
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(format!("{} fichiers enregistrés dans {}", all.regions.len(), path.display()))
+                Ok(format!("{} saved in {}", plural(all.regions.len(), "file"), path.display()))
             }
         }
     })

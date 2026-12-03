@@ -524,20 +524,20 @@ impl Preset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Light => "Léger",
-            Preset::Balanced => "Équilibré",
-            Preset::Strong => "Agressif",
+            Preset::Light => "Light",
+            Preset::Balanced => "Balanced",
+            Preset::Strong => "Aggressive",
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Preset::Light => "Variantes fissurées, moussues, écorcées et sculptées, blocs très rares (moins de 64).",
+            Preset::Light => "Cracked, mossy, stripped and chiseled variants, very rare blocks (fewer than 64).",
             Preset::Balanced => {
-                "+ 2 bois et 2 feuillages au plus, 3 verres au plus, blocs rares sous 200 remplacés si ressemblants."
+                "+ up to 2 kinds of wood and of leaves, up to 3 glass colors, rare blocks (fewer than 200) replaced when a similar one exists."
             }
             Preset::Strong => {
-                "+ 1 seul bois et 1 seul feuillage, 6 pierres et 6 couleurs au plus, toutes les variantes, seuil 500."
+                "+ one kind of wood and of leaves, up to 6 stones and 6 colors, every variant, rare threshold 500."
             }
         }
     }

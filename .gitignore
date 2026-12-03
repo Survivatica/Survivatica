@@ -10,3 +10,5 @@ __pycache__/
 .DS_Store
 # Never commit Minecraft client jars or resource packs (Mojang assets)
 *.jar
+# Sample schematics: kept locally for the tests, not in the repository
+/samples/

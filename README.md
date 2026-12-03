@@ -4,120 +4,121 @@
 
 # Survivatica
 
-**Prépare tes schematics Litematica pour les construire en survie.**
+**Get your Litematica schematics ready to build in survival.**
 
-Inspecter · nettoyer · simplifier · suivre l'avancement · découper en étapes qui tiennent dans tes shulkers
+Inspect · clean up · simplify · track progress · split into steps that fit in your shulkers
 
 [![Build](https://github.com/Survivatica/Survivatica/actions/workflows/build.yml/badge.svg)](https://github.com/Survivatica/Survivatica/actions/workflows/build.yml)
 ![Rust](https://img.shields.io/badge/Rust-stable-orange?logo=rust)
 ![Windows · Linux](https://img.shields.io/badge/Windows%20%C2%B7%20Linux-supported-4ade80)
 ![Minecraft 1.21](https://img.shields.io/badge/Minecraft-1.21-60a5fa)
 
-<img src="docs/screenshots/inspecteur.png" alt="L'inspecteur de Survivatica : la construction en 3D avec les vraies textures" width="900">
+<img src="docs/screenshots/inspector.png" alt="Survivatica's inspector: the build in 3D with the real textures" width="900">
 
 </div>
 
 ---
 
-Une belle schematic trouvée en ligne, c'est souvent des centaines de milliers de blocs : du terrain enfoui que personne ne verra, quarante variantes de pierre, des blocs rares impossibles à farmer, et aucune idée de par où commencer. **Survivatica** est une application de bureau qui prend ton `.litematic`, le montre en 3D avec les vraies textures de Minecraft, et t'aide à en faire un chantier réaliste en survie.
+A nice schematic found online is often hundreds of thousands of blocks: buried terrain nobody will ever see, forty kinds of stone, rare blocks you can't farm, and no idea where to start. **Survivatica** is a desktop app that takes your `.litematic`, shows it in 3D with Minecraft's real textures, and helps you turn it into a realistic survival project.
 
-Tout est **annulable** (Ctrl+Z) et rien ne touche ton fichier d'origine : tu exportes une nouvelle schematic quand le résultat te plaît.
+Everything can be **undone** (Ctrl+Z) and your original file is never touched: you export a new schematic when you like the result.
 
-## Le parcours
+## The workflow
 
-Le rail de gauche suit l'ordre de travail.
+The left rail follows the order you work in.
 
-| | Étape | En bref |
+| | Step | In short |
 |:-:|---|---|
-| 🧊 | **Inspecter** | La construction en 3D, ses dimensions, ses blocs **par type**. Clic sur un type pour n'afficher que lui, 🗑 pour le supprimer d'un clic. |
-| 🧹 | **Nettoyer** | Retirer ce que personne ne verra (terrain enfoui, grottes sombres, cœur des murs), tout ce qui est sous ou au-dessus d'une hauteur, ou des types entiers (toute l'eau…). |
-| 🔁 | **Remplacer** | Moins de types de blocs à farmer : variantes, familles de matériaux, blocs rares, en gardant formes, orientations et données. |
-| 🏁 | **Avancement** | Comparer avec une capture de ta survie et ne garder que ce qu'il reste à construire. |
-| ✂️ | **Découper** | Des régions qui tiennent dans 64, 27 ou 1 shulker(s), **accessibles à pied**, dans l'ordre de construction, avec la liste de matériaux de chacune. |
+| 🧊 | **Inspect** | The build in 3D, its size, its blocks **by type**. Click a type to show only it, 🗑 to delete it in one click. |
+| 🧹 | **Clean up** | Remove what nobody will see (buried terrain, dark caves, the core of solid walls), everything below or above a height, or whole block types (all the water…). |
+| 🔁 | **Replace** | Fewer block types to farm: variants, material families, rare blocks, keeping shapes, orientations and block data. |
+| 🏁 | **Progress** | Compare with a capture of your survival world and keep only what's left to build. |
+| ✂️ | **Split** | Regions that fit in 64, 27 or 1 shulker(s), **walkable**, in build order, each with its list of materials. |
 
-## Les outils
+## The tools
 
-### 🧹 Nettoyer
+### 🧹 Clean up
 
-<img src="docs/screenshots/nettoyer.png" alt="Nettoyer : les blocs enfouis qui vont partir" width="900">
+<img src="docs/screenshots/clean-up.png" alt="Clean up: the buried blocks about to go" width="900">
 
-Trois onglets, avec le même aperçu (*schematic* / *après* / *ce qui part*) et le même bouton **Retirer**.
+Three tabs, with the same preview (*schematic* / *after* / *removed*) and the same **Remove** button.
 
-- **Intelligent** : retire les blocs que personne ne verra jamais, quel que soit leur type. Tout ce qui touche l'air **visible** (ciel, chemins, tunnels, pièces, lit des lacs) est gardé sur l'épaisseur choisie. Les grottes restées dans le noir et le terrain sous une île découpée de son monde partent.
-- **Par hauteur** : tout ce qui est sous et/ou au-dessus d'un Y, tapé ou pris d'un clic sur un bloc de la vue 3D (pipette).
-- **Par type** : toute l'eau, toute la végétation, tout le terrain…, avec des groupes rapides.
+- **Smart**: removes the blocks nobody will ever see, whatever their type. Everything touching **visible** air (sky, paths, tunnels, rooms, lake beds) is kept, over the chosen thickness. Caves left in the dark and the terrain under an island cut out of its world go.
+- **By height**: everything below and/or above a Y, typed or picked by clicking a block in the 3D view (eyedropper).
+- **By type**: all the water, all the vegetation, all the terrain…, with quick groups.
 
-Sur *Atlantide* (527 000 blocs), le nettoyage intelligent retire **83 000 blocs enfouis en 0,6 s**, sans toucher au quai, aux bateaux ni au pont.
+On *Atlantide* (527,000 blocks), the smart clean-up removes **83,000 buried blocks in 0.6 s**, without touching the quay, the boats or the bridge.
 
 <details>
-<summary><b>Comment le nettoyage intelligent décide</b></summary>
+<summary><b>How the smart clean-up decides</b></summary>
 
-1. **Sol autour** : le dessous et les côtés de la schematic comptent comme du terrain : la pierre coupée par la sélection n'est pas exposée. Pour une construction découpée de son terrain (île, vide tout autour jusqu'en bas), l'air autour d'elle sous le **niveau du sol** compte aussi comme du terrain. Ce remplissage part des colonnes vides et ne passe que par l'air couvert (sous un bloc opaque) : la surface n'est jamais enterrée, même sous les arbres. Niveau automatique (hauteur médiane où la construction rencontre le vide), choisi à la main, ou aucun pour une construction flottante.
-2. **Air visible** : chaque colonne est ouverte depuis le haut jusqu'à son premier bloc plein opaque, puis l'air se propage à travers tout ce qui n'est pas un bloc plein opaque (air, eau, verre, feuilles, portes, dalles, plantes…). Avec « Ignorer les grottes sombres » (par défaut), seul l'air **éclairé comme dans le jeu** compte : lumière du ciel (−1 par bloc en s'éloignant d'une ouverture, −1 de plus sous l'eau et les feuilles) ou d'une source posée (torche, lanterne, glowstone, lampe allumée…). Lave, magma, lichen lumineux et autres lumières naturelles ne comptent pas.
-3. **Peau** : on garde les blocs à moins de N blocs de l'air visible (distance en cube, les diagonales comptent). Tout le reste part.
-4. **Sécurités** : blocs à contenu gardés (coffres, panneaux, spawners…), cavités fermées d'au moins N blocs d'air comptées comme des pièces, hauteur au-dessus de laquelle rien n'est retiré, et la colonne sous un bloc qui tombe (sable, gravier…) gardée pour qu'il tienne.
+1. **Ground around**: the bottom and the sides of the schematic count as terrain, so stone cut by the selection is not exposed. For a build cut out of its terrain (an island with nothing around, down to the bottom), the air around it below the **ground level** counts as terrain too. This fill starts from the empty columns and only goes through covered air (under an opaque block): the surface is never buried, even under trees. The level is automatic (median height where the build meets the void), chosen by hand, or none for a floating build.
+2. **Visible air**: each column is open from the top down to its first opaque full block, then air spreads through anything that is not an opaque full block (air, water, glass, leaves, doors, slabs, plants…). With "Ignore dark caves" (the default), only air **lit like in the game** counts: sky light (−1 per block away from an opening, −1 more under water and leaves) or a placed light source (torch, lantern, glowstone, lit lamp…). Lava, magma, glow lichen and other natural lights don't count.
+3. **Skin**: blocks within N blocks of visible air are kept (cube distance, diagonals count). Everything else goes.
+4. **Safeguards**: blocks with contents are kept (chests, signs, spawners…), sealed cavities of at least N air blocks count as rooms, nothing is removed above a chosen height, and the column under a falling block (sand, gravel…) is kept so it stays up.
 
 </details>
 
-### 🔁 Remplacer et simplifier
+### 🔁 Replace & simplify
 
-<img src="docs/screenshots/remplacer.png" alt="Remplacer : ce que devient chaque type de bloc et pourquoi" width="900">
+<img src="docs/screenshots/replace.png" alt="Replace: what each block type becomes, and why" width="900">
 
-Une page dédiée pour farmer moins de types de blocs. Trois préréglages (*Léger*, *Équilibré*, *Agressif*) ou des règles à la carte, puis la liste de ce que devient chaque bloc et **pourquoi**, filtrable en *Déjà réglés*, *À vérifier* et *Blocs spéciaux*. Pour chaque bloc sans remplaçant automatique : utiliser le bloc proposé, le garder ou le supprimer. Le repère 📍 montre où se trouve un bloc dans la construction, avant et après.
+A dedicated page to farm fewer block types. Three presets (*Light*, *Balanced*, *Aggressive*), your own saved presets, or custom rules, then the list of what each block becomes and **why**, filterable into *Settled*, *To review* and *Special blocks*. For each block without an automatic stand-in: use the suggested block, keep it or delete it. The 📍 marker shows where a block is in the build, before and after.
 
 <details>
-<summary><b>Les règles, dans l'ordre</b></summary>
+<summary><b>The rules, in order</b></summary>
 
-1. **Choix manuels** : « remplacer par » ou « ne jamais remplacer ». Ils passent avant tout.
-2. **Variantes décoratives** : `cracked_stone_bricks` → `stone_bricks`, `stripped_oak_log` → `oak_log`, `mossy_cobblestone_wall` → `cobblestone_wall`… seulement si le bloc de base existe sous la même forme.
-3. **Familles** : bois, feuillage, pierres et maçonnerie, couleurs (laine, béton, terracotta…), verre. On choisit les matériaux à garder ; chaque autre matériau part vers le matériau gardé le plus ressemblant, forme par forme (un escalier en bouleau devient un escalier en sapin).
-4. **Blocs rares** : un type utilisé moins de N fois devient le bloc le plus ressemblant de la liste : couleur comparée en OKLab à partir des vraies textures, même forme, même matière si possible, même lumière, jamais un bloc qui tombe à la place d'un bloc qui tient.
+1. **Manual choices**: "replace with" or "never replace". They come first.
+2. **Decorative variants**: `cracked_stone_bricks` → `stone_bricks`, `stripped_oak_log` → `oak_log`, `mossy_cobblestone_wall` → `cobblestone_wall`… only if the base block exists in the same shape.
+3. **Families**: wood, leaves, stone & masonry, colors (wool, concrete, terracotta…), glass. You pick the materials to keep; every other material goes to the most similar kept one, shape by shape (birch stairs become spruce stairs). Logs, wood and their stripped versions are matched on their own bark texture.
+4. **Rare blocks**: a type used fewer than N times becomes the most similar block of the list: color compared in OKLab from the real textures, same shape, same matter if possible, same light, never a falling block in place of one that holds.
 
-Les blocs fonctionnels (coffres, redstone, fours, shulkers…), les plantes et les formes spéciales ne sont jamais remplacés automatiquement. Tout ce qui peut être conservé l'est : orientation et propriétés, connexions traduites (une barrière devient un muret), données du bloc dans une même famille (texte des panneaux, motifs des bannières, contenu des shulkers).
+Functional blocks (chests, redstone, furnaces, shulkers…), plants and special shapes are never replaced automatically. Everything that can be kept is: orientation and properties, translated connections (a fence becomes a wall), block data within a family (sign text, banner patterns, shulker contents).
 
 </details>
 
-### 🏁 Avancement
+### 🏁 Progress
 
-<img src="docs/screenshots/avancement.png" alt="Avancement : la capture recalée et le pourcentage construit" width="900">
+<img src="docs/screenshots/progress.png" alt="Progress: the capture aligned and the percentage built" width="900">
 
-Charge une capture Litematica de ce qui est déjà construit en survie : Survivatica la **recale tout seul** (décalage, rotation, miroir) et affiche la position trouvée avec sa fiabilité. Les autres positions n'apparaissent que si elles sont presque aussi bonnes (construction symétrique). Ensuite : pourcentage construit, blocs restants, blocs faux encadrés en rouge, et « Garder seulement le reste » pour découper ce qu'il reste à faire.
+Load a Litematica capture of what's already built in survival (or drop it on the window): Survivatica **aligns it on its own** (offset, rotation, mirror) and shows the position found with how reliable it is. Other positions only show up when they are almost as good (symmetric builds). Then: percentage built, blocks left, wrong blocks outlined in red, and "Keep only what's left" to split what remains.
 
-### ✂️ Découpage survie
+### ✂️ Survival split
 
-<img src="docs/screenshots/decoupage.png" alt="Découpage : trois régions affichées, recadrées en vue isométrique" width="900">
+<img src="docs/screenshots/split.png" alt="Split: three regions shown, framed in isometric view" width="900">
 
-Découpe la construction en régions qui tiennent chacune dans **64, 27 ou 1 shulker(s)** (ou une capacité libre), dans l'ordre de construction : on ne construit jamais au-dessus d'une région pas encore faite.
+Splits the build into regions that each fit in **64, 27 or 1 shulker(s)** (or a custom capacity), in build order: you never build above a region that isn't done yet.
 
-- **Secteurs, à pied** (par défaut) : chaque région est un morceau de la carte du sol jusqu'en haut, pour construire sans voler. Les coupes passent dans les rues plutôt qu'à travers les bâtiments. Sur *Atlantide*, 3,5 groupes séparés par région au lieu de 42,7 en découpant par étages.
-- Les **îlots flottants** restants (blocs qui ne touchent ni le sol ni une région déjà construite) sont signalés ⚠ et encadrés en orange.
-- Clic sur une région : elle seule ; case à cocher : l'ajouter à l'affichage ; la vue se recadre en isométrique.
-- Matériaux cumulés (copiables), reconstruction exacte vérifiée, export complet, des régions affichées ou un fichier par région.
+- **Sectors, walkable** (default): each region is a piece of the map from the ground up, so you build without flying. Cuts go through streets rather than through buildings. On *Atlantide*, 3.5 separate groups per region instead of 42.7 when splitting into floors.
+- Remaining **floating islands** (blocks touching neither the ground nor a region already built) are flagged ⚠ and outlined in orange.
+- Click a region: only that one; checkbox: add it to what's shown; the view frames it in isometric view.
+- Combined materials (copyable), exact rebuild verified, export of everything, of the shown regions, or one file per region.
 
-### Partout
+### Everywhere
 
-- **Annuler / rétablir** (Ctrl+Z / Ctrl+Maj+Z) et **export** de la schematic modifiée (Ctrl+S).
-- **Clic molette** (ou **I**) sur un bloc de la vue 3D : n'afficher que ce type de bloc, ou l'en retirer. Les filtres se cumulent et s'affichent en pastilles dans la barre d'état.
-- Vue par couche (Page préc. / Page suiv.), points de vue prédéfinis, orbite ou vol libre.
-- Aide des raccourcis : **F1**.
+- **Undo / redo** (Ctrl+Z / Ctrl+Shift+Z), a clickable **history** to jump back to any step, and **export** of the edited schematic (Ctrl+S).
+- **Middle click** (or **I**) on a block in the 3D view: show only that block type, or stop showing it. Filters add up and show as chips in the status bar.
+- Layer view (Page Up / Page Down), preset viewpoints, orbit or fly, double-click a block to orbit around it.
+- **Ctrl+F** searches the current page, **Ctrl+1…6** switches pages, **F1** lists the shortcuts.
+- **Updates**: Survivatica checks for a new release at start-up and can download and install it itself, then restart.
 
-## Installer
+## Install
 
 ### Windows
 
-Télécharge `Survivatica.exe` depuis la dernière [Release](https://github.com/Survivatica/Survivatica/releases), ou depuis l'onglet [Actions](https://github.com/Survivatica/Survivatica/actions) (dernier run → artefact *Survivatica-windows*). Aucune installation : lance l'exécutable.
+Download `Survivatica.exe` from the latest [Release](https://github.com/Survivatica/Survivatica/releases). Nothing to install: run the executable. New versions are offered inside the app.
 
 ### Linux
 
-Télécharge `Survivatica-linux-x86_64.tar.gz` (Release ou artefact *Survivatica-linux*), puis :
+Download `Survivatica-linux-x86_64.tar.gz` from the latest Release, then:
 
 ```bash
 tar xzf Survivatica-linux-x86_64.tar.gz && cd survivatica && ./packaging/linux/install.sh
 ```
 
-Le script installe le binaire dans `~/.local/bin`, l'icône et l'entrée du menu des applications. Il faut les pilotes Vulkan, sous Wayland ou X11.
+The script installs the binary in `~/.local/bin`, the icon and the application menu entry. You need Vulkan drivers, on Wayland or X11.
 
-### Depuis les sources
+### From source
 
 ```bash
 git clone https://github.com/Survivatica/Survivatica.git
@@ -127,82 +128,85 @@ git clone https://github.com/Survivatica/Survivatica.git
 cd Survivatica && cargo run --release -p litestudio
 ```
 
-Il faut [Rust](https://rustup.rs) stable (1.95 ou plus) et un GPU compatible Vulkan, Metal ou DX12. On peut aussi ouvrir un fichier directement :
+You need [Rust](https://rustup.rs) stable (1.95 or newer) and a GPU supporting Vulkan, Metal or DX12. You can also open a file directly:
 
 ```bash
-cargo run --release -p litestudio -- "shématics/Temple Piramyde Final.litematic"
+cargo run --release -p litestudio -- path/to/build.litematic
 ```
 
-### Textures Minecraft
+### Minecraft textures
 
-Survivatica n'embarque **aucune ressource de Mojang**. Au démarrage, il cherche ton installation de Minecraft (launcher officiel, Prism, MultiMC, Modrinth, Flatpak, Windows, macOS). Dans *Paramètres* (Ctrl+,), tu peux aussi choisir un client `.jar`, télécharger un client officiel depuis les serveurs de Mojang (vérifié par SHA-1), ajouter des resource packs, ou revenir aux couleurs unies.
+Survivatica ships **no Mojang assets**. At start-up it looks for your Minecraft installation (official launcher, Prism, MultiMC, Modrinth, Flatpak, Windows, macOS). In *Settings* (Ctrl+,) you can also pick a client `.jar`, download an official client from Mojang's servers (checked with SHA-1), add resource packs, or go back to flat colors.
 
-## Contrôles
+## Controls
 
 | | |
 |---|---|
-| **Orbite** (par défaut) | clic gauche pour tourner, clic droit ou molette enfoncée pour se déplacer, molette pour zoomer |
-| **Vol libre** | ZQSD ou WASD, Espace / E pour monter, Maj / C pour descendre, glisser pour regarder, Ctrl pour accélérer |
-| `V` · `F` · `1`–`4` | orbite ↔ vol libre · recadrer · vue isométrique / dessus / face / côté |
-| Clic molette · `I` | n'afficher que le type du bloc survolé (ou le retirer) |
-| `Page préc.` / `Page suiv.` | vue par couche |
-| `Ctrl+Z` · `Ctrl+S` · `F1` | annuler · exporter · aide |
+| **Orbit** (default) | left click to rotate, right click or middle drag to pan, wheel to zoom, double-click a block to orbit around it |
+| **Fly** | WASD or ZQSD, Space / E up, Shift / C down, drag to look, Ctrl to go faster |
+| `V` · `F` · `1`–`4` | orbit ↔ fly · frame · isometric / top / front / side view |
+| Middle click · `I` | show only the hovered block's type (or stop) |
+| `Page Up` / `Page Down` | layer view |
+| `Ctrl+Z` · `Ctrl+S` · `Ctrl+F` · `F1` | undo · export · search · help |
 
-## Pour les développeurs
+## For developers
 
 <details>
 <summary><b>Architecture</b></summary>
 
 ```
-app/                      application (eframe + egui), binaire `survivatica`
-  app.rs                  shell : rail, barre d'outils, barre d'état, jobs, annuler/refaire, export
-  document.rs             document ouvert : Structure courante, vue 3D dérivée, historique, aperçu
-  resources.rs            textures Minecraft (détection, chargement, téléchargement), icônes, logo
-  pages/                  Accueil + Inspecteur, Nettoyer, Remplacer, Avancement, Découpage + Paramètres
-  viewport/               vue 3D : caméra, sélection par rayon, streaming des meshes, pipette
+app/                      the application (eframe + egui), binary `survivatica`
+  app.rs                  shell: rail, toolbar, status bar, jobs, undo/redo, export
+  document.rs             open document: current Structure, derived 3D view, history, preview
+  resources.rs            Minecraft textures (detection, loading, download), icons, logo
+  update.rs               new releases: check, download, swap the executable
+  pages/                  Home + Inspector, Clean up, Replace, Progress, Split + Settings
+  viewport/               3D view: camera, ray picking, mesh streaming, eyedropper
 crates/
-  nbt/                    lecteur/écrivain NBT (gzip/zlib, Modified UTF-8)
-  schematic/              format .litematic, Structure creuse, édition par palette et par position
-  materials/              tailles de stack et catalogue des blocs générés depuis minecraft-data
-  prune/                  nettoyage intelligent : sol virtuel, air visible et lumière, peau, sécurités
-  substitute/             remplacement intelligent : familles, variantes, formes, blocs rares
-  compare/                alignement capture/base (vote de Hough sur 8 orientations), reste à construire
-  split/                  découpage en secteurs, ordre de construction, îlots, export, vérification
-  assets/                 ressources Minecraft : blockstates, modèles, textures, teintes, icônes, logo
-  mesh/                   chunks 32³, modèles cuits, meshing (faces cachées, fusion, AO)
-  render/                 renderer wgpu : quads lus dans le shader, texture array, pools paginés
-branding/                 logo (SVG, PNG, ICO), généré par l'exemple `logo`
-packaging/linux/          entrée de menu et script d'installation
-tools/                    régénération des données Minecraft (minecraft-data)
+  nbt/                    NBT reader/writer (gzip/zlib, Modified UTF-8)
+  schematic/              .litematic format, sparse Structure, edits by palette and by position
+  materials/              stack sizes and block catalog generated from minecraft-data
+  prune/                  smart clean-up: virtual ground, visible air and light, skin, safeguards
+  substitute/             smart replacement: families, variants, shapes, rare blocks
+  compare/                capture/base alignment (Hough voting over 8 orientations), what's left
+  split/                  sector split, build order, islands, export, verification
+  assets/                 Minecraft resources: blockstates, models, textures, tints, icons, logo
+  mesh/                   32³ chunks, baked models, meshing (hidden faces, merging, AO)
+  render/                 wgpu renderer: quads read in the shader, texture array, paged pools
+branding/                 logo (SVG, PNG, ICO), generated by the `logo` example
+packaging/linux/          menu entry and install script
+tools/                    regeneration of the Minecraft data (minecraft-data)
 ```
 
-Les crates ne dépendent pas d'egui et se testent sans fenêtre. Seul `assets` lit les ressources Mojang, et seulement à l'exécution. Les crates gardent le préfixe historique `litestudio-`.
+The crates don't depend on egui and are tested without a window. Only `assets` reads Mojang resources, and only at run time. The crates keep the historical `litestudio-` prefix.
 
 </details>
 
 <details>
-<summary><b>Performance du rendu</b></summary>
+<summary><b>Rendering performance</b></summary>
 
-- Faces de cubes en quads de 8 octets étendus dans le shader ; faces identiques fusionnées, texture répétée par bloc sans coutures de mipmap.
-- Seules les textures utilisées sont chargées, dans un texture array avec mipmaps.
-- Frustum culling par chunk, groupes de faces dos à la caméra ignorés, profondeur inversée, MSAA 4x.
-- Meshing en parallèle et streaming avec un budget d'upload par image ; re-mesh partiel quand on change de couche ou de filtre.
+- Cube faces as 8-byte quads expanded in the shader; identical faces merged, texture repeated per block without mipmap seams.
+- Only the textures in use are loaded, in a texture array with mipmaps.
+- Frustum culling per chunk, face groups facing away from the camera skipped, reversed depth, 4x MSAA.
+- Parallel meshing and streaming with an upload budget per frame; partial re-meshing when the layer or a filter changes.
 
-| Schematic | Chargement + cuisson + meshing | Image |
+| Schematic | Load + bake + mesh | Frame |
 |---|---|---|
-| Temple Pyramide (79 k blocs, textures 1.21.11) | ~60 ms | ~4,5 ms |
-| Ville synthétique 8,3 M blocs (6,2 M faces visibles) | < 1 s | ~26 ms |
+| Pyramid Temple (79k blocks, 1.21.11 textures) | ~60 ms | ~4.5 ms |
+| Synthetic city, 8.3M blocks (6.2M visible faces) | < 1 s | ~26 ms |
 
-Mesures sur un iGPU Intel Raptor Lake-U, en 1600×900, MSAA 4x.
+Measured on an Intel Raptor Lake-U iGPU, at 1600×900, 4x MSAA.
 
 </details>
 
 <details>
-<summary><b>Tests et outils</b></summary>
+<summary><b>Tests and tools</b></summary>
 
 ```bash
 cargo test --workspace
 ```
+
+Tests that read real schematics look for them in a local `samples/` folder (not in the repository) and are skipped when it is missing.
 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
@@ -212,39 +216,39 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p litestudio --release -- --ignored ui_snapshot
 ```
 
-Le dernier rend chaque écran de l'application hors écran dans `target/ui-snapshots/` (les captures de ce README en viennent).
+The last one renders every screen of the app offscreen into `target/ui-snapshots/` (the screenshots of this README come from there).
 
-| Outil | Commande |
+| Tool | Command |
 |---|---|
-| Rendu d'une schematic en PNG | `cargo run --release -p litestudio-render --example snapshot -- in.litematic out.png` |
-| Nettoyage en ligne de commande | `cargo run --release -p litestudio-prune --example prune -- in.litematic --skin 2 --ground auto --light 1 --out out.litematic` |
-| Découpage | `cargo run --release -p litestudio-split --example split -- in.litematic out.litematic --capacity 1728` |
-| Îlots et groupes par région | `cargo run --release -p litestudio-split --example islands -- in.litematic --capacity 1728 [--floors]` |
-| Avancement | `cargo run --release -p litestudio-compare --example progress -- base.litematic capture.litematic reste.litematic` |
-| Remplacement (préréglages) | `cargo run --release -p litestudio-substitute --example simplify -- in.litematic` |
-| Planche d'icônes d'items | `cargo run --release -p litestudio-assets --example icon_sheet -- client.jar icons.png` |
+| Render a schematic to PNG | `cargo run --release -p litestudio-render --example snapshot -- in.litematic out.png` |
+| Command-line clean-up | `cargo run --release -p litestudio-prune --example prune -- in.litematic --skin 2 --ground auto --light 1 --out out.litematic` |
+| Split | `cargo run --release -p litestudio-split --example split -- in.litematic out.litematic --capacity 1728` |
+| Islands and groups per region | `cargo run --release -p litestudio-split --example islands -- in.litematic --capacity 1728 [--floors]` |
+| Progress | `cargo run --release -p litestudio-compare --example progress -- base.litematic capture.litematic left.litematic` |
+| Replacement (presets) | `cargo run --release -p litestudio-substitute --example simplify -- in.litematic` |
+| Item icon sheet | `cargo run --release -p litestudio-assets --example icon_sheet -- client.jar icons.png` |
 | Logo (SVG, PNG, ICO) | `cargo run --release -p litestudio-assets --example logo -- branding` |
 
-Avec `LITESTUDIO_ASSETS=chemin/vers/client.jar`, les outils de rendu utilisent les vraies textures.
+With `LITESTUDIO_ASSETS=path/to/client.jar`, the rendering tools use the real textures.
 
 </details>
 
 <details>
-<summary><b>Branches et versions</b></summary>
+<summary><b>Branches and releases</b></summary>
 
-`main` porte les versions stables et `dev` l'intégration. Chaque grosse fonctionnalité a sa branche `feature/<nom>`, fusionnée dans `dev`, puis `dev` dans `main`. La CI ne vérifie chaque commit qu'une fois : format, clippy et tests sur les pull requests vers `dev` ; exécutables Windows et Linux (et release) sur `main`, puisque `dev` est déjà testé. Un lancement manuel (*Actions → Build → Run workflow*) fait tout.
+`main` holds the stable versions and `dev` the integration. Each feature gets its own branch, merged into `dev`, then `dev` into `main`. CI checks each commit only once: format, clippy and tests on pull requests into `dev`; Windows and Linux executables (and the release) on `main`, since `dev` is already tested. A manual run (*Actions → Build → Run workflow*) does everything.
 
-**Publier une version** : change `version` dans `[workspace.package]` du `Cargo.toml` (par exemple `0.2.0`) sur `dev`, puis fusionne `dev` dans `main`. Sur `main`, la CI crée alors le tag `v0.2.0` et une Release GitHub avec `Survivatica.exe`, l'archive Linux et des notes générées à partir des pull requests. Tant que la version ne change pas, aucune nouvelle Release n'est publiée.
+**Publishing a version**: change `version` in `[workspace.package]` of `Cargo.toml` (for example `0.2.0`) on `dev`, then merge `dev` into `main`. On `main`, CI then creates the `v0.2.0` tag and a GitHub Release with `Survivatica.exe`, the Linux archive, the bare Linux binary (used by the in-app update) and notes generated from the pull requests. As long as the version doesn't change, no new Release is published.
 
 </details>
 
-## Limites connues
+## Known limitations
 
-- **Blocs à rendu spécial** (coffres, panneaux, lits, bannières, têtes…) : géométrie approchée, le jeu les dessine avec des renderers d'entités.
-- **Textures** : pas de teintes de biome ni d'animations (première image).
-- **Nettoyage** : une pièce souterraine sans ouverture ni lumière est vue comme du remplissage (cocher « Garder les cavités fermées » ou y poser une lumière). Un mécanisme de redstone noyé dans un mur plein peut être retiré. Sous le niveau du sol choisi, ce qui touche le vide (quais, coques, piliers) est considéré comme enterré.
-- **Découpage** : quelques îlots flottants restent (petits éléments accrochés à une partie construite plus tard) ; ils sont signalés.
+- **Specially rendered blocks** (chests, signs, beds, banners, heads…): approximate geometry, the game draws them with entity renderers.
+- **Textures**: no biome tints or animations (first frame).
+- **Clean up**: an underground room with no opening and no light is seen as filler (tick "Keep sealed cavities" or put a light in it). A redstone contraption buried in a solid wall can be removed. Below the chosen ground level, what touches the void (quays, hulls, pillars) counts as buried.
+- **Split**: a few floating islands remain (small parts attached to something built later); they are flagged.
 
 <div align="center">
-<sub>Survivatica · licence MIT · Minecraft est une marque de Mojang, ce projet n'y est pas affilié.</sub>
+<sub>Survivatica · MIT license · Minecraft is a trademark of Mojang; this project is not affiliated with it.</sub>
 </div>

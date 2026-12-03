@@ -171,23 +171,23 @@ pub fn usage_color(ratio: f32) -> Color32 {
 }
 
 pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["o", "Ko", "Mo", "Go"];
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     let mut v = bytes as f64;
     let mut u = 0;
     while v >= 1024.0 && u < UNITS.len() - 1 {
         v /= 1024.0;
         u += 1;
     }
-    if u == 0 { format!("{bytes} o") } else { format!("{v:.1} {}", UNITS[u]) }
+    if u == 0 { format!("{bytes} B") } else { format!("{v:.1} {}", UNITS[u]) }
 }
 
-/// 1234567 -> "1 234 567"
+/// 1234567 -> "1,234,567"
 pub fn format_count(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push('\u{202F}');
+            out.push(',');
         }
         out.push(c);
     }
@@ -225,7 +225,7 @@ pub fn chip(ui: &mut Ui, glyph: &str, text: &str, closable: bool) -> bool {
                 ui.label(RichText::new(text).size(12.0));
                 if closable {
                     let b = egui::Button::new(icon(crate::icons::X, 11.0)).frame(false);
-                    closed = ui.add(b).on_hover_text("Retirer ce filtre").clicked();
+                    closed = ui.add(b).on_hover_text("Remove this filter").clicked();
                 }
             });
         });
@@ -311,9 +311,9 @@ mod tests {
 
     #[test]
     fn formatting() {
-        assert_eq!(format_count(1234567), "1\u{202F}234\u{202F}567");
+        assert_eq!(format_count(1234567), "1,234,567");
         assert_eq!(format_count(12), "12");
-        assert_eq!(format_bytes(512), "512 o");
-        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 Mo");
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MB");
     }
 }

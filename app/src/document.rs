@@ -35,7 +35,7 @@ pub struct DocView {
 impl DocView {
     pub fn build(structure: Arc<Structure>, packs: Option<&ResourcePacks>, resources: u64) -> Result<Self, String> {
         if structure.palette.len() > usize::from(u16::MAX) {
-            return Err("palette trop grande pour le viewer (plus de 65 535 états)".into());
+            return Err("palette too large for the viewer (more than 65,535 states)".into());
         }
         let world = VoxelWorld::from_structure(&structure);
         let palette = match packs {
@@ -104,7 +104,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 impl Document {
     pub fn load(path: &Path, packs: Option<&ResourcePacks>, resources: u64, job: &JobHandle) -> Result<Self, String> {
         let t = Instant::now();
-        let lit = Litematic::read(path).map_err(|e| format!("lecture impossible : {e}"))?;
+        let lit = Litematic::read(path).map_err(|e| format!("couldn't read the file: {e}"))?;
         job.set_progress(0.4);
         let regions = lit
             .regions
@@ -115,7 +115,7 @@ impl Document {
         drop(lit);
         job.set_progress(0.6);
         if job.is_cancelled() {
-            return Err("chargement annulé".into());
+            return Err("loading cancelled".into());
         }
         let structure = Arc::new(structure);
         let view = DocView::build(structure.clone(), packs, resources)?;
