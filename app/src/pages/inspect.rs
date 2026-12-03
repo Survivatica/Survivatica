@@ -62,7 +62,7 @@ pub fn delete_types(cx: &mut PageContext, structure: &Structure, ids: &[String])
     let names: Vec<&str> = ids.iter().map(|id| short(id)).collect();
     let what = if names.len() <= 3 { names.join(", ") } else { format!("{} block types", names.len()) };
     let label = format!("Deleted: {what} ({} blocks)", format_count(removed as u64));
-    cx.push(Action::Edit { label, structure: Arc::new(out) });
+    cx.push(Action::Edit { label, kind: "inspect", structure: Arc::new(out) });
 }
 
 impl InspectTool {

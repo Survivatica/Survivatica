@@ -320,7 +320,7 @@ impl ReplacePage {
                         if doc.preview.is_some() {
                             cx.push(Action::Preview(None));
                         }
-                        cx.push(Action::Edit { label, structure: Arc::new(structure) });
+                        cx.push(Action::Edit { label, kind: "replace", structure: Arc::new(structure) });
                         cx.notify(
                             crate::notifications::Level::Success,
                             format!("{after} block types instead of {before}. Ctrl+Z to undo, Ctrl+S to export."),

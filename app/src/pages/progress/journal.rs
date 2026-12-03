@@ -1,11 +1,9 @@
 //! Local statistics about build progress read from a world save.
 //!
-//! Every reading that changes something is appended as one JSON line to
-//! `<app data>/stats/progress.jsonl`. Nothing leaves the computer; the file
-//! is meant to feed future statistics pages.
+//! Every reading that changes something is recorded as a `world_progress`
+//! event in the data folder's database. Nothing leaves the computer.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -126,11 +124,8 @@ impl Session {
     }
 }
 
-fn journal_path() -> Option<PathBuf> {
-    // Tests never write to the user's statistics.
-    if cfg!(test) {
-        return None;
-    }
+/// Where versions before the data folder kept this journal (imported into it once).
+pub fn legacy_journal_path() -> Option<PathBuf> {
     Some(eframe::storage_dir(crate::branding::APP_ID)?.join("stats").join("progress.jsonl"))
 }
 
@@ -168,23 +163,6 @@ pub fn entry(schematic: &Path, info: &ReadInfo, cmp: &Comparison, delta: Option<
         "placed": delta.map(|d| &d.placed),
         "removed": delta.map(|d| &d.removed),
     })
-}
-
-/// Append `line` to the journal (in the background: it touches the disk).
-pub fn append(line: serde_json::Value) {
-    let Some(path) = journal_path() else { return };
-    std::thread::spawn(move || {
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
-            writeln!(f, "{line}")
-        };
-        if let Err(e) = write() {
-            log::warn!("progress journal: {e}");
-        }
-    });
 }
 
 #[cfg(test)]

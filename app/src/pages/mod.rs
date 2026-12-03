@@ -21,12 +21,14 @@ pub use inspect::InspectTool;
 pub use progress::ProgressTool;
 #[cfg(test)]
 pub use progress::ViewMode;
+pub use progress::legacy_journal_path;
 pub use prune::PruneTool;
 pub use replace::{PREVIEW_LABEL as REPLACE_PREVIEW, ReplacePage, apply_mapping};
 pub use settings::SettingsWindow;
 pub use split::SplitTool;
 
 use crate::document::Document;
+use crate::library::Library;
 use crate::notifications::Level;
 use crate::resources::Resources;
 use crate::settings::Settings;
@@ -76,11 +78,21 @@ pub enum Action {
     ForgetRecent(PathBuf),
     Navigate(Page),
     Notify(Level, String),
-    /// Replace the document content (undoable).
+    /// Replace the document content (undoable). `kind` names the tool, for
+    /// the history and the statistics.
     Edit {
         label: String,
+        kind: &'static str,
         structure: Arc<Structure>,
     },
+    /// Save the document and its whole history in the data folder.
+    SaveWork,
+    /// Open a saved work (by id).
+    OpenWork(String),
+    /// Delete a saved work and its files.
+    DeleteWork(String),
+    /// Record something in the local statistics.
+    LogEvent(&'static str, serde_json::Value),
     Undo,
     Redo,
     /// Go this many steps back (negative) or forward in the history.
@@ -202,6 +214,7 @@ pub struct PageContext<'a> {
     pub gpu: &'a RenderState,
     pub settings: &'a mut Settings,
     pub resources: &'a mut Resources,
+    pub library: &'a Library,
     pub actions: &'a mut Vec<Action>,
 }
 

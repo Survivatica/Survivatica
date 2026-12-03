@@ -66,3 +66,6 @@ pub const FLIP_HORIZONTAL: &str = "\u{ED6A}";
 pub const FOOTPRINTS: &str = "\u{EA88}";
 pub const BOUNDING_BOX: &str = "\u{E6CE}";
 pub const STACK_SIMPLE: &str = "\u{E468}";
+pub const FOLDER: &str = "\u{E24A}";
+pub const DOTS_THREE: &str = "\u{E1FE}";
+pub const ARROW_SQUARE_OUT: &str = "\u{E5DE}";

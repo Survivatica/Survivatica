@@ -13,7 +13,7 @@ pub const MAX_REGION_VOLUME: u64 = 1 << 29;
 pub const DEFAULT_VERSION: i32 = 7;
 pub const DEFAULT_SUB_VERSION: i32 = 1;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metadata {
     pub name: String,
     pub author: String,

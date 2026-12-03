@@ -25,6 +25,7 @@ use crate::notifications::Level;
 use crate::theme::{self, color, format_count};
 use crate::viewport::OverlayBox;
 use crate::{dialogs, icons};
+pub use journal::legacy_journal_path;
 use journal::{Delta, ReadInfo, Session, Trigger};
 pub use view::ViewMode;
 use view::{LABEL_PREFIX, PLANNED_TINT, view_structure};
@@ -307,7 +308,9 @@ impl ProgressTool {
             match r {
                 Ok(c) => {
                     let c = Arc::new(c);
-                    self.record(doc.structure(), doc.path.as_path(), key, &c);
+                    if let Some(entry) = self.record(doc.structure(), doc.path.as_path(), key, &c) {
+                        cx.push(Action::LogEvent("world_progress", entry));
+                    }
                     self.result = Some((key, c));
                 }
                 Err(e) => cx.notify(Level::Error, e),
@@ -374,9 +377,16 @@ impl ProgressTool {
         }
     }
 
-    /// Record a comparison of a world reading in the journal and the session.
-    fn record(&mut self, base: &Structure, schematic: &std::path::Path, key: Key, cmp: &Arc<Comparison>) {
-        let Some(pending) = self.pending_record.take_if(|p| p.capture == key.capture) else { return };
+    /// Record a comparison of a world reading in the session; returns the
+    /// journal entry to keep, if any.
+    fn record(
+        &mut self,
+        base: &Structure,
+        schematic: &std::path::Path,
+        key: Key,
+        cmp: &Arc<Comparison>,
+    ) -> Option<serde_json::Value> {
+        let pending = self.pending_record.take_if(|p| p.capture == key.capture)?;
         // Same base, alignment and mode as the last record: what changed since.
         let comparable = self
             .recorded
@@ -396,13 +406,13 @@ impl ProgressTool {
             }
             _ => self.session = Some(Session::new(&cmp.stats)),
         }
-        if !(unchanged && pending.info.trigger == Trigger::Live) {
-            journal::append(journal::entry(schematic, &pending.info, cmp, delta.as_ref()));
-        }
+        let entry = (!(unchanged && pending.info.trigger == Trigger::Live))
+            .then(|| journal::entry(schematic, &pending.info, cmp, delta.as_ref()));
         if delta.as_ref().is_some_and(|d| !d.placed.is_empty() || !d.removed.is_empty()) {
             self.last_delta = delta;
         }
         self.recorded = Some((key, cmp.clone()));
+        entry
     }
 
     /// Find how the capture sits on the document: from a known transform
@@ -631,7 +641,7 @@ impl ProgressTool {
                         && let Some(rest) = self.remaining(doc.structure(), doc.revision)
                     {
                         let label = format!("Removed already built blocks ({})", format_count(cmp.stats.built as u64));
-                        cx.push(Action::Edit { label, structure: Arc::new(rest) });
+                        cx.push(Action::Edit { label, kind: "progress", structure: Arc::new(rest) });
                         self.preview = false;
                         self.shown = None;
                     }
