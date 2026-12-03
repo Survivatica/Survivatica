@@ -32,6 +32,9 @@ pub struct Settings {
     /// Where works, projects and statistics are kept (`None`: the default
     /// `Documents/Survivatica`).
     pub data_dir: Option<PathBuf>,
+    /// `.litematic` files open with this executable (set from Settings; set
+    /// again at start-up when the executable moved).
+    pub associated_exe: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -52,6 +55,7 @@ impl Default for Settings {
             check_updates: true,
             replace_presets: Vec::new(),
             data_dir: None,
+            associated_exe: None,
         }
     }
 }

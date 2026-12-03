@@ -118,6 +118,8 @@ pub enum Action {
     DeleteProject(String),
     Unlink(String),
     ReadNow(String),
+    /// Open a project's schematic in the viewer.
+    OpenProject(String),
     SaveSession(litestudio_store::Session),
     AddSession(String, litestudio_store::Session),
     HideSession(i64, bool),
