@@ -18,7 +18,7 @@ use crate::locator::Locator;
 use crate::notifications::{Level, Notifications};
 use crate::pages::{
     Action, InspectTool, Page, PageContext, ProgressTool, ProjectsPage, PruneTool, REPLACE_PREVIEW, ReplacePage,
-    SettingsWindow, SplitTool, ViewFilters, home,
+    SettingsPage, SettingsSection, SplitTool, ViewFilters, home,
 };
 use crate::projects::NewProject;
 use crate::resources::{self, IconKey, Resources};
@@ -60,13 +60,15 @@ struct SaveTask {
     doc: u64,
     link: WorkLink,
     structure: Arc<Structure>,
-    job: Job<()>,
+    job: Job<crate::document::ItemTotals>,
 }
 
 /// What to open once the user has answered about unsaved changes.
 enum OpenTarget {
     File(PathBuf),
     Work(String),
+    /// A project's own copy of its schematic (and show what is left of it).
+    Project(String, bool),
 }
 
 /// A file being written: for which document, with which content (and the
@@ -77,6 +79,18 @@ struct ExportTask {
     project: Option<String>,
     job: Job<PathBuf>,
 }
+
+/// What a project's play session built so far, for its notifications.
+#[derive(Default)]
+struct SessionToast {
+    placed: u64,
+    removed: u64,
+    last_change: Option<std::time::Instant>,
+    last_toast: Option<std::time::Instant>,
+}
+
+/// A building session is announced at most this often.
+const SESSION_TOAST_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// A project being created: its files in the background, then its rows.
 struct CreateTask {
@@ -111,14 +125,20 @@ pub struct LitestudioApp {
     page: Page,
     doc: Option<Document>,
     loading: Option<Job<Document>>,
+    /// The file being loaded is a project's: the path to show for it.
+    loading_project: Option<PathBuf>,
+    /// ...and once loaded, show what is left of this project.
+    loading_remaining: Option<String>,
     open_dialog: Option<Job<Option<PathBuf>>>,
     export_dialog: Option<Job<Option<PathBuf>>>,
     /// The export being chosen also starts a project.
     export_starts_project: bool,
     export_write: Option<ExportTask>,
     projects_page: ProjectsPage,
+    thumbnails: crate::thumbnails::Thumbnails,
     tracker: Tracker,
     creating: Vec<CreateTask>,
+    session_toasts: std::collections::HashMap<String, SessionToast>,
     work_save: Option<SaveTask>,
     library: Library,
     view_job: Option<ViewTask>,
@@ -131,7 +151,9 @@ pub struct LitestudioApp {
     prune: PruneTool,
     split: SplitTool,
     progress: ProgressTool,
-    settings_window: SettingsWindow,
+    settings_page: SettingsPage,
+    /// Where the settings page goes back to.
+    before_settings: Page,
     confirm: Option<Confirm>,
     show_help: bool,
     allow_close: bool,
@@ -164,13 +186,17 @@ impl LitestudioApp {
             page: Page::Home,
             doc: None,
             loading: None,
+            loading_project: None,
+            loading_remaining: None,
             open_dialog: None,
             export_dialog: None,
             export_starts_project: false,
             export_write: None,
             projects_page: ProjectsPage::default(),
+            thumbnails: Default::default(),
             tracker: Tracker::default(),
             creating: Vec::new(),
+            session_toasts: Default::default(),
             work_save: None,
             library,
             view_job: None,
@@ -181,7 +207,8 @@ impl LitestudioApp {
             replace: ReplacePage::default(),
             prune: PruneTool::default(),
             progress: ProgressTool::default(),
-            settings_window: SettingsWindow::default(),
+            settings_page: SettingsPage::default(),
+            before_settings: Page::Home,
             confirm: None,
             show_help: false,
             allow_close: false,
@@ -194,6 +221,19 @@ impl LitestudioApp {
         }
         if let Some(e) = app.library.error.clone() {
             app.notifications.push(Level::Error, e);
+        }
+        // Survivatica moved (or was updated elsewhere): point the .litematic
+        // association at this executable again.
+        if !cfg!(test)
+            && let (Some(was), Some(exe)) = (app.settings.associated_exe.clone(), crate::file_assoc::current_exe())
+            && was != exe
+        {
+            app.settings.associated_exe = Some(exe.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = crate::file_assoc::register(&exe) {
+                    log::warn!("file association: {e}");
+                }
+            });
         }
         app.apply_view_settings();
         // `litestudio file.litematic` opens the file directly.
@@ -350,7 +390,24 @@ impl LitestudioApp {
         match target {
             OpenTarget::File(path) => self.open(ctx, path),
             OpenTarget::Work(id) => self.open_work(ctx, &id),
+            OpenTarget::Project(id, remaining) => self.open_project(ctx, &id, remaining),
         }
+    }
+
+    /// Open the schematic a project builds, shown under the file that was
+    /// placed in the world (or the project's name).
+    fn open_project(&mut self, ctx: &egui::Context, id: &str, remaining: bool) {
+        let Some(store) = &self.library.store else { return };
+        let Some(p) = self.library.projects.iter().find(|p| p.id == id) else { return };
+        let target = store.project_target(id);
+        if !target.is_file() {
+            return self.notifications.push(Level::Error, format!("{}: the project's schematic is missing", p.name));
+        }
+        let name: String = p.name.chars().filter(|c| !"/\\:*?\"<>|".contains(*c)).collect();
+        let shown = p.schematic_path.clone().unwrap_or_else(|| store.project_dir(id).join(format!("{name}.litematic")));
+        self.open(ctx, target);
+        self.loading_project = Some(shown);
+        self.loading_remaining = remaining.then(|| id.to_owned());
     }
 
     fn open_work(&mut self, ctx: &egui::Context, id: &str) {
@@ -366,6 +423,8 @@ impl LitestudioApp {
         if let Some(job) = &self.loading {
             job.cancel();
         }
+        self.loading_project = None;
+        self.loading_remaining = None;
         let (packs, generation) = self.bake_source();
         self.loading = Some(Job::spawn(format!("Loading {}", work.name), ctx, move |job| {
             Document::load_work(&work, infos, &base, &paths, packs.as_deref(), generation, job)
@@ -386,21 +445,36 @@ impl LitestudioApp {
             return self.notifications.push(Level::Info, "A change is in progress: save again in a moment");
         }
         let link = match &doc.work {
-            Some(w) => WorkLink { persisted: doc.steps().0.len(), ..w.clone() },
+            Some(w) => WorkLink { persisted: doc.steps().0.len(), saved_at: litestudio_store::now_ms(), ..w.clone() },
             None => WorkLink {
                 id: litestudio_store::new_id(),
                 name: doc.title(),
                 created_at: litestudio_store::now_ms(),
+                saved_at: litestudio_store::now_ms(),
                 persisted: doc.steps().0.len(),
             },
         };
         let files: WorkFiles = doc.work_files(store, &link.id);
-        let job = Job::spawn("Saving", ctx, move |_| files.write());
+        let (base, current) = (doc.base.clone(), doc.structure().clone());
+        let thumb = store.work_thumbnail(&link.id);
+        let (packs, _) = self.bake_source();
+        let job = Job::spawn("Saving", ctx, move |_| {
+            files.write()?;
+            // The preview shown on the home page (not worth failing the save).
+            let colors = crate::projects::palette_colors(&current, packs.as_deref());
+            let image = crate::projects::render_preview(&current, &colors);
+            if let Err(e) = crate::projects::write_png(&thumb, &image, crate::projects::PREVIEW_SIZE) {
+                log::warn!("work preview: {e}");
+            }
+            Ok(crate::document::item_totals(&base, &current))
+        });
         self.work_save = Some(SaveTask { doc: doc.id, link, structure: doc.structure().clone(), job });
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        self.loading_project = None;
+        self.loading_remaining = None;
         if let Some(job) = &self.loading {
             job.cancel();
         }
@@ -468,7 +542,13 @@ impl LitestudioApp {
     /// Start a project from the open document (`exported`: the file written
     /// for it, `id`: the id stamped in it). Its work is saved first, so the
     /// project keeps what was changed in Survivatica.
-    fn start_project(&mut self, ctx: &egui::Context, id: Option<String>, exported: Option<PathBuf>) {
+    fn start_project(
+        &mut self,
+        ctx: &egui::Context,
+        id: Option<String>,
+        exported: Option<PathBuf>,
+        link: Option<litestudio_store::Link>,
+    ) {
         if self.doc.as_ref().is_some_and(|d| d.work.is_none() || d.is_dirty()) {
             self.save_work(ctx);
         }
@@ -497,7 +577,7 @@ impl LitestudioApp {
             let colors = crate::projects::palette_colors(&new.structure, packs.as_deref());
             crate::projects::prepare(NewProject { colors, ..new })
         });
-        self.creating.push(CreateTask { link: None, job });
+        self.creating.push(CreateTask { link, job });
     }
 
     /// Follow a placement detected in a world as a new project.
@@ -549,7 +629,6 @@ impl LitestudioApp {
                 Ok(p) => {
                     self.library.log("project_start", serde_json::json!({"project": p.id, "blocks": p.total_blocks}));
                     self.library.refresh();
-                    self.projects_page.forget_preview(&p.id);
                     self.tracker.read_now(&p.id);
                     self.notifications.push(Level::Success, format!("Project started: {}", p.name));
                 }
@@ -565,9 +644,22 @@ impl LitestudioApp {
                     (Level::Info, format!("{name} was placed in a world: follow it from the Projects page"))
                 }
                 tracker::Event::Progress { project, placed, removed } => {
-                    let mut t = format!("{project}: +{} blocks", theme::format_count(placed));
-                    if removed > 0 {
-                        t.push_str(&format!(", −{}", theme::format_count(removed)));
+                    // One toast when a session starts, then at most every few
+                    // minutes, with the session's total so far.
+                    let s = self.session_toasts.entry(project.clone()).or_default();
+                    if s.last_change.is_none_or(|t| t.elapsed().as_millis() as i64 > litestudio_store::SESSION_GAP_MS) {
+                        *s = SessionToast::default();
+                    }
+                    s.placed += placed;
+                    s.removed += removed;
+                    s.last_change = Some(std::time::Instant::now());
+                    if s.last_toast.is_some_and(|t| t.elapsed() < SESSION_TOAST_EVERY) {
+                        continue;
+                    }
+                    s.last_toast = Some(std::time::Instant::now());
+                    let mut t = format!("{project}: +{} blocks this session", theme::format_count(s.placed));
+                    if s.removed > 0 {
+                        t.push_str(&format!(" (−{} broken)", theme::format_count(s.removed)));
                     }
                     (Level::Info, t)
                 }
@@ -593,7 +685,6 @@ impl LitestudioApp {
             },
             Action::DeleteProject(id) => {
                 self.tracker.reset(&id);
-                self.projects_page.forget_preview(&id);
                 store.delete_project(&id)
             }
             Action::Unlink(id) => {
@@ -733,7 +824,7 @@ impl LitestudioApp {
                     );
                     self.notifications.push(Level::Success, format!("Exported: {}", path.display()));
                     if project.is_some() {
-                        self.start_project(ctx, project, Some(path));
+                        self.start_project(ctx, project, Some(path), None);
                     }
                     self.after_save(ctx);
                 }
@@ -744,8 +835,8 @@ impl LitestudioApp {
             let SaveTask { doc: for_doc, link, structure, .. } = self.work_save.take().expect("polled above");
             let doc = self.doc.as_mut().filter(|d| d.id == for_doc);
             match (result, doc, &mut self.library.store) {
-                (Ok(()), Some(doc), Some(store)) => {
-                    let (work, steps) = doc.work_rows(&link);
+                (Ok(items), Some(doc), Some(store)) => {
+                    let (work, steps) = doc.work_rows(&link, &items);
                     match store.save_work(&work, &steps) {
                         Ok(()) => {
                             let first = doc.work.is_none();
@@ -801,8 +892,10 @@ impl LitestudioApp {
         }
     }
 
-    fn on_loaded(&mut self, ctx: &egui::Context, doc: Document) {
-        if doc.work.is_none() {
+    fn on_loaded(&mut self, ctx: &egui::Context, mut doc: Document) {
+        if let Some(shown) = self.loading_project.take() {
+            doc.path = shown;
+        } else if doc.work.is_none() {
             self.settings.push_recent(doc.path.clone());
         }
         self.library.log(
@@ -839,8 +932,15 @@ impl LitestudioApp {
             self.layer_value = b.max.y - 1;
         }
         self.doc = Some(doc);
-        if self.page == Page::Home {
+        if self.page.standalone() {
             self.page = Page::Inspect;
+        }
+        if let Some(id) = self.loading_remaining.take()
+            && let Some((_, link)) = self.library.links.iter().find(|(p, _)| *p == id)
+            && let Some(doc) = &self.doc
+        {
+            self.progress.follow(ctx, link, doc.path.clone());
+            self.page = Page::Progress;
         }
     }
 
@@ -874,9 +974,16 @@ impl LitestudioApp {
                         self.export_starts_project = false;
                     }
                 }
-                Action::NewProjectFromDoc => self.start_project(ctx, None, None),
+                Action::NewProjectFromDoc => self.start_project(ctx, None, None, None),
                 Action::TrackDetected(key) => self.track_detected(ctx, &key),
                 Action::ReadNow(id) => self.tracker.read_now(&id),
+                Action::OpenProject(id) => self.request_open(ctx, OpenTarget::Project(id, false)),
+                Action::ShowRemaining(id) => self.request_open(ctx, OpenTarget::Project(id, true)),
+                Action::FollowAsProject(link) => self.start_project(ctx, None, None, Some(*link)),
+                Action::ShowProject(id) => {
+                    self.projects_page.select(&id);
+                    self.page = Page::Projects;
+                }
                 a @ (Action::SaveProject(_)
                 | Action::AutoColor(_)
                 | Action::DeleteProject(_)
@@ -885,7 +992,7 @@ impl LitestudioApp {
                 | Action::AddSession(..)
                 | Action::HideSession(..)
                 | Action::IgnoreDetected(_)) => self.project_action(a),
-                Action::ForgetRecent(path) => self.settings.recent_files.retain(|p| p != &path),
+                Action::ForgetRecent(path) => self.settings.forget_recent(&path),
                 Action::Navigate(page) => {
                     self.page = page;
                     self.viewport.picking = false;
@@ -936,7 +1043,7 @@ impl LitestudioApp {
                         self.export_dialog = Some(dialogs::save_schematic(ctx, name));
                     }
                 }
-                Action::OpenSettings => self.settings_window.open = true,
+                Action::OpenSettings(section) => self.open_settings(section),
                 Action::Locate(request) => {
                     self.drop_pending_preview();
                     if let Some(doc) = &mut self.doc {
@@ -1011,7 +1118,7 @@ impl LitestudioApp {
                 actions.push(Action::Undo);
             }
             if i.consume_shortcut(&cmd(Key::Comma)) {
-                actions.push(Action::OpenSettings);
+                actions.push(Action::OpenSettings(None));
             }
             if i.consume_key(Modifiers::NONE, Key::F1) {
                 self.show_help = !self.show_help;
@@ -1084,37 +1191,61 @@ impl LitestudioApp {
 
     // ---------------------------------------------------------------- layout
 
+    /// Go to the settings page (at `section`), remembering where to come back.
+    fn open_settings(&mut self, section: Option<SettingsSection>) {
+        if self.page != Page::Settings {
+            self.before_settings = self.page;
+            self.page = Page::Settings;
+            self.viewport.picking = false;
+        }
+        if let Some(s) = section {
+            self.settings_page.section = s;
+        }
+    }
+
+    fn close_settings(&mut self) {
+        let back = self.before_settings;
+        self.page = if back.standalone() || self.doc.is_some() { back } else { Page::Home };
+    }
+
+    /// The rail: home, then the tools for the open schematic in the order of
+    /// the workflow; at the bottom, what is about the whole app (projects,
+    /// settings).
     fn nav_rail(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let has_doc = self.doc.is_some();
+        let mut page_button = |ui: &mut egui::Ui, page: Page, hint: &str| {
+            let enabled = page.standalone() || has_doc;
+            let selected = self.page == page && enabled;
+            let r = ui
+                .add_enabled_ui(enabled, |ui| nav_button(ui, page.icon(), selected))
+                .inner
+                .on_hover_text(format!("{}{hint}", page.title()))
+                .on_disabled_hover_text(format!("{}: open a schematic first", page.title()));
+            if r.clicked() {
+                if page == Page::Settings {
+                    actions.push(Action::OpenSettings(None));
+                } else {
+                    actions.push(Action::Navigate(page));
+                }
+            }
+            ui.add_space(4.0);
+        };
         ui.add_space(12.0);
         ui.vertical_centered(|ui| {
             ui.add(egui::Image::new(&self.resources.logo).fit_to_exact_size(Vec2::splat(36.0)))
                 .on_hover_text(crate::branding::NAME);
             ui.add_space(14.0);
-            let has_doc = self.doc.is_some();
-            for page in Page::ALL {
-                let glyph = page.icon();
-                let enabled = page.standalone() || has_doc;
-                let selected = self.page == page && enabled;
-                let r = ui
-                    .add_enabled_ui(enabled, |ui| nav_button(ui, glyph, selected))
-                    .inner
-                    .on_hover_text(page.title())
-                    .on_disabled_hover_text(format!("{}: open a schematic first", page.title()));
-                if r.clicked() {
-                    actions.push(Action::Navigate(page));
-                }
-                ui.add_space(4.0);
+            page_button(ui, Page::Home, " (Ctrl+1)");
+            rail_separator(ui);
+            for (i, page) in Page::TOOLS.into_iter().enumerate() {
+                page_button(ui, page, &format!(" (Ctrl+{})", i + 2));
             }
         });
         ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
             ui.add_space(10.0);
-            if nav_button(ui, icons::KEYBOARD, self.show_help).on_hover_text("Keyboard shortcuts (F1)").clicked() {
-                self.show_help = !self.show_help;
-            }
-            ui.add_space(4.0);
-            if nav_button(ui, icons::GEAR, self.settings_window.open).on_hover_text("Settings (Ctrl+,)").clicked() {
-                actions.push(Action::OpenSettings);
-            }
+            page_button(ui, Page::Settings, " (Ctrl+,)");
+            page_button(ui, Page::Projects, " (Ctrl+7)");
+            rail_separator(ui);
         });
     }
 
@@ -1123,16 +1254,30 @@ impl LitestudioApp {
             ui.add_space(4.0);
             match &self.doc {
                 Some(doc) => {
-                    ui.label(RichText::new(doc.title()).strong().size(15.0));
+                    ui.label(RichText::new(doc.title()).strong().size(15.0))
+                        .on_hover_text(doc.path.display().to_string());
+                    // Where the content stands: saved, or not.
                     if doc.is_dirty() {
-                        ui.label(RichText::new("•").size(18.0).color(color::WARNING))
-                            .on_hover_text("Unsaved changes (Ctrl+S)");
+                        let text = RichText::new(format!("{}  Unsaved changes", icons::WARNING_CIRCLE))
+                            .color(color::WARNING)
+                            .size(13.0);
+                        if ui
+                            .add(egui::Button::new(text).frame(false))
+                            .on_hover_text("Save your work with its whole history (Ctrl+S)")
+                            .clicked()
+                        {
+                            actions.push(Action::SaveWork);
+                        }
+                    } else if let Some(w) = &doc.work {
+                        ui.label(
+                            RichText::new(format!("{}  Saved {}", icons::CHECK, crate::timefmt::ago(w.saved_at)))
+                                .color(color::TEXT_DIM)
+                                .size(13.0),
+                        )
+                        .on_hover_text(format!("“{}” in the data folder, with its whole history", w.name));
+                    } else {
+                        ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT).size(13.0));
                     }
-                    if let Some(w) = &doc.work {
-                        theme::badge(ui, format!("{}  Saved work", icons::FOLDER), color::INFO)
-                            .on_hover_text(format!("“{}” in the data folder, with its whole history", w.name));
-                    }
-                    ui.label(RichText::new(doc.file_name()).color(color::TEXT_FAINT));
                     // What the edits changed since the file was opened.
                     let delta = doc.structure().block_count() as i64 - doc.opened_blocks as i64;
                     if delta != 0 {
@@ -1143,7 +1288,7 @@ impl LitestudioApp {
                             if delta < 0 { color::ACCENT } else { color::WARNING },
                         )
                         .on_hover_text(format!(
-                            "Since opening: {} → {} blocks",
+                            "Since opening: {} to {} blocks",
                             theme::format_count(doc.opened_blocks as u64),
                             theme::format_count(doc.structure().block_count() as u64)
                         ));
@@ -1313,7 +1458,7 @@ impl LitestudioApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.doc.is_some() {
                     ui.label(
-                        RichText::new(format!("{:.0} i/s", self.viewport.fps())).color(color::TEXT_FAINT).size(12.0),
+                        RichText::new(format!("{:.0} fps", self.viewport.fps())).color(color::TEXT_FAINT).size(12.0),
                     );
                 }
                 let (glyph, c) = match self.resources.status {
@@ -1326,7 +1471,7 @@ impl LitestudioApp {
                 let r = ui
                     .add(egui::Button::new(RichText::new(format!("{glyph}  {text}")).color(c).size(12.0)).frame(false));
                 if r.on_hover_text("Minecraft textures: click for settings").clicked() {
-                    self.settings_window.open = true;
+                    self.open_settings(Some(SettingsSection::Textures));
                 }
             });
         });
@@ -1398,36 +1543,26 @@ impl LitestudioApp {
 
     fn help_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_help;
+        let mut all = false;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("shortcuts").num_columns(2).spacing(Vec2::new(24.0, 6.0)).striped(true).show(ui, |ui| {
-                for (keys, what) in [
-                    ("Ctrl+O", "Open a schematic"),
-                    ("Ctrl+S", "Save the work (with its history)"),
-                    ("Ctrl+E", "Export the schematic (.litematic)"),
-                    ("Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"),
-                    ("Ctrl+,", "Settings"),
-                    ("V", "Orbit ↔ fly"),
-                    ("F", "Frame the build"),
-                    ("Double click (orbit)", "Rotate around the clicked block"),
-                    ("Ctrl+F", "Search the page"),
-                    ("Ctrl+1 … 7", "Home, Projects, Inspector, Clean up, Replace, Progress, Split"),
-                    ("Middle click / I", "Add the hovered block to the visible blocks (or remove it)"),
-                    ("Esc", "Cancel picking a block in the 3D view"),
-                    ("1 2 3 4", "Isometric, top, front, side view"),
-                    ("Page Up / Page Down", "Layer view: up / down"),
-                    ("WASD / ZQSD", "Fly: move"),
-                    ("Space / Shift", "Fly: up / down"),
-                    ("Ctrl", "Fly: speed up"),
-                    ("Mouse wheel", "Zoom (orbit) or speed (fly)"),
-                    ("F1", "This help"),
-                ] {
-                    ui.label(RichText::new(keys).monospace().color(color::ACCENT));
-                    ui.label(what);
+                for (group, keys) in crate::pages::SHORTCUTS {
+                    ui.label(RichText::new(*group).strong().color(color::TEXT_DIM));
                     ui.end_row();
+                    for (key, what) in *keys {
+                        ui.label(RichText::new(*key).monospace().color(color::ACCENT));
+                        ui.label(*what);
+                        ui.end_row();
+                    }
                 }
             });
+            ui.add_space(6.0);
+            all = ui.link("All shortcuts in the settings").clicked();
         });
-        self.show_help = open;
+        self.show_help = open && !all;
+        if all {
+            self.open_settings(Some(SettingsSection::Shortcuts));
+        }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -1511,6 +1646,7 @@ impl eframe::App for LitestudioApp {
             resources: &mut self.resources,
             library: &self.library,
             tracker: &self.tracker,
+            thumbnails: &mut self.thumbnails,
             actions: &mut actions,
         };
         // Replace is a full page; the other tools sit beside the 3D view.
@@ -1532,7 +1668,7 @@ impl eframe::App for LitestudioApp {
                         Page::Split => self.split.panel(ui, &mut cx),
                         Page::Progress => self.progress.panel(ui, &mut cx),
                         Page::Prune => self.prune.panel(ui, &mut cx),
-                        Page::Home | Page::Projects | Page::Replace => {}
+                        Page::Home | Page::Projects | Page::Settings | Page::Replace => {}
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
@@ -1543,7 +1679,12 @@ impl eframe::App for LitestudioApp {
             cx.viewport.set_overlays(overlays);
         }
         let mut toolbar = None;
+        let mut leave_settings = false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(color::BG)).show(ui, |ui| {
+            if page == Page::Settings {
+                leave_settings = !self.settings_page.show(ui, cx.settings, cx.resources, cx.library);
+                return;
+            }
             if page == Page::Projects {
                 self.projects_page.show(ui, &mut cx);
                 return;
@@ -1595,15 +1736,18 @@ impl eframe::App for LitestudioApp {
             }
         }
 
-        self.settings_window.show(&ctx, &mut self.settings, &mut self.resources, &self.library);
-        if let Some(dir) = self.settings_window.take_data_request() {
+        if leave_settings {
+            self.close_settings();
+        }
+        self.settings_page.poll(&mut self.settings, &self.resources);
+        if let Some(dir) = self.settings_page.take_data_request() {
             self.change_data_dir(dir);
         }
-        if self.settings_window.take_changed() {
+        if self.settings_page.take_changed() {
             self.apply_view_settings();
             ctx.set_zoom_factor(self.settings.ui_scale);
         }
-        if self.settings_window.take_resources_changed() {
+        if self.settings_page.take_resources_changed() {
             if self.settings.flat_colours {
                 self.resources.use_flat_colours();
             } else if !self.settings.resource_sources.is_empty() {
@@ -1611,7 +1755,7 @@ impl eframe::App for LitestudioApp {
             }
         }
         self.help_window(&ctx);
-        if self.settings_window.take_check_updates() {
+        if self.settings_page.take_check_updates() {
             self.check_updates(&ctx, true);
         }
         self.update_window(&ctx);
@@ -1704,6 +1848,14 @@ fn preview_banner(ctx: &egui::Context, rect: egui::Rect, label: &str, actions: &
         });
 }
 
+/// A short line between groups of the rail.
+fn rail_separator(ui: &mut egui::Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 9.0), egui::Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, color::BORDER));
+    ui.add_space(4.0);
+}
+
 fn nav_button(ui: &mut egui::Ui, glyph: &str, selected: bool) -> egui::Response {
     let fg = if selected { color::ACCENT } else { color::TEXT_DIM };
     let button = egui::Button::new(theme::icon(glyph, 22.0).color(fg))
@@ -1791,6 +1943,7 @@ impl LitestudioApp {
             resources: &mut self.resources,
             library: &self.library,
             tracker: &self.tracker,
+            thumbnails: &mut self.thumbnails,
             actions: &mut actions,
         };
         self.split.start(&mut cx);
@@ -1814,6 +1967,18 @@ impl LitestudioApp {
 
     pub fn apply_for_test(&mut self, ctx: &egui::Context, actions: Vec<Action>) {
         self.apply(ctx, actions);
+    }
+
+    pub fn settings_page_for_test(&mut self) -> &mut SettingsPage {
+        &mut self.settings_page
+    }
+
+    pub fn open_settings_for_test(&mut self, section: SettingsSection) {
+        self.open_settings(Some(section));
+    }
+
+    pub fn page_for_test(&self) -> Page {
+        self.page
     }
 
     pub fn library_for_test(&mut self) -> &mut Library {

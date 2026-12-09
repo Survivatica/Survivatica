@@ -7,6 +7,7 @@ mod app;
 mod branding;
 mod dialogs;
 mod document;
+mod file_assoc;
 mod icons;
 mod jobs;
 mod library;
@@ -17,6 +18,7 @@ mod projects;
 mod resources;
 mod settings;
 mod theme;
+mod thumbnails;
 mod timefmt;
 mod tracker;
 #[cfg(test)]
@@ -34,6 +36,22 @@ fn main() -> eframe::Result {
         env_logger::Env::default().default_filter_or("warn,survivatica=info,litestudio=info"),
     )
     .init();
+    // `survivatica --associate`: open .litematic files with this executable
+    // (used by the Linux install script), then quit.
+    if std::env::args().nth(1).as_deref() == Some("--associate") {
+        let result = file_assoc::current_exe().ok_or_else(|| "can't find the executable".to_owned()).and_then(|exe| {
+            file_assoc::register(&exe)?;
+            Ok(exe)
+        });
+        match result {
+            Ok(exe) => println!(".litematic files now open with {}", exe.display()),
+            Err(e) => {
+                eprintln!("couldn't associate .litematic files: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     branding::migrate_storage();
     update::clean_previous();
     let options = eframe::NativeOptions {

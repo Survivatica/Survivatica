@@ -9,7 +9,7 @@ pub const APP_ID: &str = "survivatica";
 /// Storage folder before the rename, migrated once.
 const OLD_APP_ID: &str = "litestudio";
 
-const LOGO_256: &[u8] = include_bytes!("../../branding/survivatica-256.png");
+pub const LOGO_256: &[u8] = include_bytes!("../../branding/survivatica-256.png");
 const LOGO_64: &[u8] = include_bytes!("../../branding/survivatica-64.png");
 
 /// RGBA pixels and size of an embedded PNG.

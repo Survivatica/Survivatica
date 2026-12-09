@@ -71,6 +71,11 @@ pub struct WorldSource {
     expected: Option<Transform>,
     /// Schematic the placements were looked up for.
     placements_for: Option<PathBuf>,
+    /// Where the build stands, to use once the world being opened is ready
+    /// (a project's placement).
+    pending: Option<(Dimension, Placement)>,
+    /// Read the area as soon as the page can (it needs the schematic).
+    want_read: bool,
 }
 
 impl Default for WorldSource {
@@ -95,6 +100,8 @@ impl Default for WorldSource {
             last_report: None,
             expected: None,
             placements_for: None,
+            pending: None,
+            want_read: false,
         }
     }
 }
@@ -159,6 +166,18 @@ impl WorldSource {
         }));
     }
 
+    /// Open `world` and read the build where `placement` puts it (from a
+    /// project: its world and position are known).
+    pub fn follow(&mut self, ctx: &egui::Context, world: PathBuf, dimension: Dimension, placement: Placement) {
+        self.pending = Some((dimension, placement));
+        self.open_world(ctx, world);
+    }
+
+    /// A read was asked for and the page should start it now.
+    pub fn take_want_read(&mut self) -> bool {
+        std::mem::take(&mut self.want_read)
+    }
+
     /// The area to read for the current choice, and the transform it implies.
     fn target(&self, base: &Structure) -> Option<(BlockBox, Option<Transform>)> {
         let bounds = base.bounds()?;
@@ -188,7 +207,7 @@ impl WorldSource {
     }
 
     /// Start reading the chosen area from scratch.
-    fn start_read(&mut self, ctx: &egui::Context, base: &Structure) -> Result<(), String> {
+    pub fn start_read(&mut self, ctx: &egui::Context, base: &Structure) -> Result<(), String> {
         let world = self.world.as_ref().ok_or("choose a world first")?;
         let dir =
             world.region_dir(self.dimension).ok_or_else(|| format!("no {} in this world", self.dimension.label()))?;
@@ -260,6 +279,13 @@ impl WorldSource {
                     self.placements.clear();
                     self.placements_for = None;
                     self.locate = Locate::Around { center: self.center, margin: self.margin };
+                    if let Some((dim, placement)) = self.pending.take() {
+                        self.dimension = dim;
+                        self.placements_for = Some(placement.schematic.clone());
+                        self.placements = vec![placement];
+                        self.locate = Locate::Placement(0);
+                        self.want_read = true;
+                    }
                 }
                 Err(e) => errors.push(format!("Cannot open this world: {e}")),
             }

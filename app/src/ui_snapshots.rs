@@ -162,6 +162,30 @@ fn ui_snapshots() {
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
 
+    // Upscale ×2: the preview, then applied (one undoable edit).
+    let before = harness.state().structure_for_test();
+    let expected = litestudio_upscale::smart_x2_structure(&before, &Default::default()).unwrap();
+    harness.state_mut().prune_tool_for_test().upscale_tab_for_test(false);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(false));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03m-prune-upscale");
+    {
+        use egui_kittest::kittest::Queryable;
+        harness.get_by_label_contains("Apply ×2").click();
+    }
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    let after = harness.state().structure_for_test();
+    assert_eq!(after.block_count(), expected.1.output_blocks, "the ×2 was applied");
+    assert_eq!(after.block_count(), expected.0.block_count());
+    save(&mut harness, "03n-prune-upscale-applied");
+    harness.state_mut().apply_for_test(&ctx, vec![crate::pages::Action::Undo]);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    assert_eq!(harness.state().structure_for_test().block_count(), before.block_count(), "undo");
+
     harness.state_mut().navigate_for_test(Page::Split);
     harness.state_mut().split_tool_for_test().set_capacity_for_test(120);
     harness.run_steps(2);
@@ -422,6 +446,9 @@ fn ui_snapshot_projects() {
     harness.set_size(egui::vec2(1500.0, 2000.0));
     harness.run_steps(4);
     save(&mut harness, "11b-project-dashboard-full");
+    harness.state_mut().projects_page_for_test().edit_first_session_for_test();
+    harness.run_steps(4);
+    save(&mut harness, "11c-session-edited-inline");
     harness.set_size(egui::vec2(1500.0, 920.0));
     harness.state_mut().projects_page_for_test().open_for_test(None, true);
     harness.run_steps(4);
@@ -429,4 +456,51 @@ fn ui_snapshot_projects() {
     harness.state_mut().navigate_for_test(Page::Home);
     harness.run_steps(3);
     save(&mut harness, "13-home-saved-works");
+
+    // A click on a project's preview opens its schematic in the viewer.
+    harness.state_mut().navigate_for_test(Page::Projects);
+    harness.state_mut().apply_for_test(&ctx, vec![Action::OpenProject(island.id.clone())]);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    assert_eq!(harness.state().structure_for_test().block_count() as u64, island.total_blocks);
+    assert_eq!(harness.state().page_for_test(), Page::Inspect);
+    save(&mut harness, "14-project-in-viewer");
+}
+
+/// The settings page, one capture per section, with a schematic open (the
+/// rail shows every tool).
+#[test]
+#[ignore = "writes images for manual review"]
+fn ui_snapshot_settings() {
+    use crate::pages::SettingsSection;
+
+    let sample = workspace().join("samples/Pyramid Temple.litematic");
+    let jar = litestudio_assets::install::cache_dir().join("versions/1.21.11.jar");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1500.0, 920.0))
+        .wgpu()
+        .build_eframe(|cc| LitestudioApp::new(cc).unwrap());
+    let ctx = harness.ctx.clone();
+    if jar.exists() {
+        harness.state_mut().use_resources_for_test(&ctx, vec![jar]);
+    }
+    harness.state_mut().open_for_test(&ctx, sample);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    for (i, (section, name)) in [
+        (SettingsSection::General, "general"),
+        (SettingsSection::View, "view"),
+        (SettingsSection::Textures, "textures"),
+        (SettingsSection::Data, "data"),
+        (SettingsSection::Shortcuts, "shortcuts"),
+        (SettingsSection::About, "about"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        harness.state_mut().open_settings_for_test(section);
+        harness.run_steps(4);
+        save(&mut harness, &format!("20-settings-{i}-{name}"));
+    }
+    harness.state_mut().settings_page_for_test().search_for_test("minecraft");
+    harness.run_steps(4);
+    save(&mut harness, "21-settings-search");
 }

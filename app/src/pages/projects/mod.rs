@@ -4,8 +4,6 @@
 mod dashboard;
 mod stats;
 
-use std::collections::HashMap;
-
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Vec2};
 use litestudio_store::{Project, Status};
 
@@ -26,8 +24,6 @@ pub struct ProjectsPage {
     /// `None`: every status.
     filter: Option<Status>,
     selected: Option<String>,
-    /// Preview textures by project id (`None`: no image).
-    previews: HashMap<String, Option<egui::TextureHandle>>,
     dashboard: dashboard::Dashboard,
 }
 
@@ -60,7 +56,20 @@ pub fn project_color(p: &Project) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+pub use crate::thumbnails::Thumbnail as Preview;
+
 impl ProjectsPage {
+    /// Show this project's dashboard.
+    pub fn select(&mut self, id: &str) {
+        self.tab = Tab::Projects;
+        self.selected = Some(id.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn edit_first_session_for_test(&mut self) {
+        self.dashboard.edit_first_session_for_test();
+    }
+
     /// Show this project's dashboard (`None`: the list).
     #[cfg(test)]
     pub fn open_for_test(&mut self, id: Option<&str>, stats: bool) {
@@ -68,22 +77,10 @@ impl ProjectsPage {
         self.selected = id.map(str::to_owned);
     }
 
-    /// The preview texture of a project, loaded once.
-    fn preview(&mut self, ctx: &egui::Context, cx: &PageContext, id: &str) -> Option<egui::TextureHandle> {
-        self.previews
-            .entry(id.to_owned())
-            .or_insert_with(|| {
-                let path = cx.library.store.as_ref()?.project_preview(id);
-                let (rgba, size) = crate::projects::read_png(&path)?;
-                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                Some(ctx.load_texture(format!("project-preview-{id}"), image, egui::TextureOptions::LINEAR))
-            })
-            .clone()
-    }
-
-    /// A project was created or deleted: its preview may have changed.
-    pub fn forget_preview(&mut self, id: &str) {
-        self.previews.remove(id);
+    /// The preview of a project (reloaded when its image changes).
+    fn preview(&mut self, ctx: &egui::Context, cx: &mut PageContext, id: &str) -> Option<Preview> {
+        let path = cx.library.store.as_ref()?.project_preview(id);
+        cx.thumbnails.get(ctx, &path)
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
@@ -187,18 +184,18 @@ impl ProjectsPage {
             });
             return;
         }
-        const MIN_WIDTH: f32 = 400.0;
-        const HEIGHT: f32 = 156.0;
-        let gap = 14.0;
+        // Two cards per row (one when the window is narrow).
+        let gap = 16.0;
         let avail = ui.available_width();
-        let cols = (((avail + gap) / (MIN_WIDTH + gap)).floor() as usize).max(1);
+        let cols = if avail >= 820.0 { 2 } else { 1 };
         let width = (avail - gap * (cols - 1) as f32) / cols as f32;
+        let height = (width * 0.36).clamp(180.0, 250.0);
         for row in projects.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for p in row {
                     let preview = self.preview(ui.ctx(), cx, &p.id);
-                    if card(ui, cx, p, preview.as_ref(), Vec2::new(width, HEIGHT)).clicked() {
+                    if card(ui, cx, p, preview.as_ref(), Vec2::new(width, height)).clicked() {
                         self.selected = Some(p.id.clone());
                     }
                 }
@@ -239,13 +236,7 @@ fn detected(ui: &mut egui::Ui, cx: &mut PageContext) {
 }
 
 /// One project as a card: preview on its colour, name, progress and status.
-fn card(
-    ui: &mut egui::Ui,
-    cx: &PageContext,
-    p: &Project,
-    preview: Option<&egui::TextureHandle>,
-    size: Vec2,
-) -> egui::Response {
+fn card(ui: &mut egui::Ui, cx: &PageContext, p: &Project, preview: Option<&Preview>, size: Vec2) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
     if hovered {
@@ -259,21 +250,15 @@ fn card(
         Stroke::new(1.0, if hovered { color::WIDGET_BORDER } else { color::BORDER }),
         egui::StrokeKind::Inside,
     );
-    let pad = 10.0;
+    let pad = 12.0;
     let square = egui::Rect::from_min_size(rect.min + Vec2::splat(pad), Vec2::splat(size.y - 2.0 * pad));
-    painter.rect_filled(square, CornerRadius::same(12), project_color(p));
-    if let Some(tex) = preview {
-        let img = square.shrink(6.0);
-        painter.image(
-            tex.id(),
-            img,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+    painter.rect_filled(square, CornerRadius::same(14), project_color(p));
+    if let Some(preview) = preview {
+        preview.paint(&painter, square, 0.1);
     }
 
     let info =
-        egui::Rect::from_min_max(egui::pos2(square.max.x + 14.0, rect.min.y + 12.0), rect.max - Vec2::new(14.0, 12.0));
+        egui::Rect::from_min_max(egui::pos2(square.max.x + 20.0, rect.min.y + 16.0), rect.max - Vec2::new(18.0, 16.0));
     // Status, top right.
     let status = format!("{}  {}", status_icon(p.status), status_label(p.status));
     let font = FontId::proportional(12.0);
@@ -288,35 +273,39 @@ fn card(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(info).layout(Layout::top_down(Align::Min)));
     child.set_clip_rect(info);
     let ui = &mut child;
-    ui.spacing_mut().item_spacing.y = 3.0;
+    ui.spacing_mut().item_spacing.y = 4.0;
     ui.set_max_width(info.width());
-    ui.add(egui::Label::new(RichText::new(&p.name).size(17.0).strong()).truncate());
+    ui.add(egui::Label::new(RichText::new(&p.name).size(20.0).strong()).truncate());
     let link = cx.library.links.iter().find(|(id, _)| id == &p.id).map(|(_, l)| l);
     let place = match link {
         Some(l) => format!("{}  {}", icons::MAP_PIN, l.world_name),
         None => format!("{}  not placed yet", icons::LINK_BREAK),
     };
-    ui.label(RichText::new(place).size(12.0).color(color::TEXT_FAINT));
-    ui.add_space(6.0);
+    ui.label(RichText::new(place).size(13.0).color(color::TEXT_FAINT));
+    ui.add_space(10.0);
     let done = p.completion();
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{:.0} %", done * 100.0)).size(20.0).strong().color(status_color(p.status)));
+        ui.label(RichText::new(format!("{:.0} %", done * 100.0)).size(26.0).strong().color(status_color(p.status)));
         ui.label(
             RichText::new(format!("{} / {} blocks", format_count(p.built), format_count(p.total_blocks)))
                 .color(color::TEXT_DIM)
-                .size(12.5),
+                .size(14.0),
         );
     });
     theme::meter(ui, done as f32, status_color(p.status));
-    ui.add_space(4.0);
+    ui.add_space(10.0);
     let [x, y, z] = p.size;
     let mut facts = vec![format!("{}  {x} × {y} × {z}", icons::RULER)];
     if let Some(t) = p.last_reading_at.filter(|_| p.status != Status::Planned) {
-        facts.push(format!("{}  {}", icons::CLOCK, crate::timefmt::ago(t)));
+        facts.push(format!("{}  last activity {}", icons::CLOCK, crate::timefmt::ago(t)));
     }
-    if let (Some(a), Some(b)) = (p.started_at, p.finished_at) {
-        facts.push(format!("{}  {}", icons::TIMER, crate::timefmt::duration(b - a)));
+    match (p.started_at, p.finished_at) {
+        (Some(a), Some(b)) => facts.push(format!("{}  built in {}", icons::TIMER, crate::timefmt::duration(b - a))),
+        (Some(a), None) => facts.push(format!("{}  started {}", icons::CALENDAR_BLANK, crate::timefmt::date(a))),
+        _ => {}
     }
-    ui.add(egui::Label::new(RichText::new(facts.join("   ")).size(12.0).color(color::TEXT_DIM)).truncate());
+    for f in facts {
+        ui.add(egui::Label::new(RichText::new(f).size(13.0).color(color::TEXT_DIM)).truncate());
+    }
     resp
 }

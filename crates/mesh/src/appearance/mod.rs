@@ -11,7 +11,7 @@ use litestudio_schematic::BlockState;
 use crate::model::{BakedBlock, BakedPalette, CubeFace, Dir, Image, ModelQuad, RenderLayer, TextureSet};
 
 pub use colors::{Rgb, block_color};
-pub use shapes::{Box16, Shape};
+pub use shapes::{Box16, Shape, shape_of};
 
 /// How a block is drawn and whether it hides its neighbours' faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

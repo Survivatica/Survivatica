@@ -22,6 +22,11 @@ pub struct WorkInfo {
     pub base_blocks: u64,
     /// Blocks at `head`.
     pub blocks: u64,
+    /// Items needed to build it as opened, and at `head`.
+    pub base_items: u64,
+    pub items: u64,
+    /// Item ids needed as opened and no longer needed at `head`.
+    pub dropped_items: Vec<String>,
 }
 
 /// Blocks an edit changed, by block id.
@@ -68,10 +73,14 @@ fn work_from(r: &Row) -> rusqlite::Result<WorkInfo> {
         head: r.get(5)?,
         base_blocks: r.get(6)?,
         blocks: r.get(7)?,
+        base_items: r.get(8)?,
+        items: r.get(9)?,
+        dropped_items: serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default(),
     })
 }
 
-const WORK_COLUMNS: &str = "id, name, source_path, created_at, saved_at, head, base_blocks, blocks";
+const WORK_COLUMNS: &str =
+    "id, name, source_path, created_at, saved_at, head, base_blocks, blocks, base_items, items, dropped_items";
 
 impl Store {
     pub fn base_path(&self, work: &str) -> PathBuf {
@@ -91,10 +100,11 @@ impl Store {
     pub fn save_work(&mut self, work: &WorkInfo, steps: &[StepInfo]) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO works (id, name, source_path, created_at, saved_at, head, base_blocks, blocks)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO works (id, name, source_path, created_at, saved_at, head, base_blocks, blocks,
+                 base_items, items, dropped_items)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET name = ?2, source_path = ?3, saved_at = ?5, head = ?6,
-                 base_blocks = ?7, blocks = ?8",
+                 base_blocks = ?7, blocks = ?8, base_items = ?9, items = ?10, dropped_items = ?11",
             params![
                 work.id,
                 work.name,
@@ -103,7 +113,10 @@ impl Store {
                 work.saved_at,
                 work.head,
                 work.base_blocks,
-                work.blocks
+                work.blocks,
+                work.base_items,
+                work.items,
+                serde_json::to_string(&work.dropped_items)?
             ],
         )?;
         tx.execute("DELETE FROM work_steps WHERE work_id = ?1 AND seq > ?2", params![work.id, steps.len()])?;
@@ -221,6 +234,9 @@ mod tests {
             head: 3,
             base_blocks: 100,
             blocks: 90,
+            base_items: 100,
+            items: 90,
+            dropped_items: vec!["minecraft:gold_block".into()],
         };
         t.store.save_work(&w, &[step(1, 5), step(2, 3), step(3, 2)]).unwrap();
         assert_eq!(t.store.works(10).unwrap(), vec![w.clone()]);

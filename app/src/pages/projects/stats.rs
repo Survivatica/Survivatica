@@ -19,6 +19,12 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
             icons::MAGIC_WAND,
             "Preparation in Survivatica",
             vec![
+                ("Items not farmed", format_count(s.items_not_farmed), "no longer needed after your edits".into()),
+                (
+                    "Item types not farmed",
+                    format_count(s.dropped_item_types.len() as u64),
+                    "not needed at all any more".into(),
+                ),
                 ("Blocks removed", format_count(s.blocks_removed_by_app), "not to gather nor place".into()),
                 ("Blocks replaced", format_count(s.blocks_changed_by_app), "by easier ones".into()),
                 ("Edits kept", format_count(s.edits), format!("in {} saved works", format_count(s.works))),
@@ -85,6 +91,28 @@ pub fn show(ui: &mut egui::Ui, cx: &mut PageContext) {
         ui.add_space(8.0);
     }
 
+    if !s.dropped_item_types.is_empty() {
+        theme::section_title(ui, icons::CHECKS, "Item types you didn't have to farm at all");
+        theme::card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(14.0, 8.0);
+                for (id, works) in &s.dropped_item_types {
+                    ui.horizontal(|ui| {
+                        let icon = cx.resources.icons.get(&IconKey::Item(id.clone()));
+                        theme::block_icon(ui, icon.as_ref(), [120, 120, 120], 22.0);
+                        ui.label(short_id(id));
+                    })
+                    .response
+                    .on_hover_text(if *works == 1 {
+                        "in 1 work".to_owned()
+                    } else {
+                        format!("in {works} works")
+                    });
+                }
+            });
+        });
+        ui.add_space(12.0);
+    }
     if !s.removed_by_block.is_empty() {
         theme::section_title(ui, icons::BROOM, "Blocks you didn't have to gather");
         theme::card(ui, |ui| {
