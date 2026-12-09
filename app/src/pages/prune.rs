@@ -1,12 +1,14 @@
-//! Clean up: take blocks out of the schematic, three ways.
+//! Clean up: take blocks out of the schematic, three ways, or double it.
 //! * **Smart**: the blocks nobody will ever see (terrain saved under
 //!   the build, dark caves, the core of solid walls), see `litestudio_prune`.
 //! * **By height**: everything below and/or above a height, typed or
 //!   picked on a block in the 3D view.
 //! * **By type**: every block of the chosen types (all the water...).
+//! * **Upscale ×2**: the build twice as big with walls and floors still one
+//!   block thick and no holes, see `litestudio_upscale`.
 //!
 //! Every tab is recomputed live in the background and shares the same 3D
-//! preview (schematic / after / what goes) and the same "Remove" button,
+//! preview (schematic / after / what goes) and the same action button,
 //! pinned at the bottom of the panel: one undoable edit.
 
 use std::collections::HashMap;
@@ -15,6 +17,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Align, Layout, RichText};
 use litestudio_prune::{Analysis, Config, Ground, analyse};
 use litestudio_schematic::Structure;
+use litestudio_upscale::{Options as UpscaleOptions, Report as UpscaleReport, smart_x2_structure};
 
 use super::{Action, PageContext, short_id as short};
 use crate::icons;
@@ -25,14 +28,19 @@ use crate::theme::{self, color, format_count};
 
 const RESULT_LABEL: &str = "after clean-up";
 const REMOVED_LABEL: &str = "blocks removed by the clean-up";
+const UPSCALE_LABEL: &str = "smart ×2";
 /// Block types listed under the result.
 const TOP_TYPES: usize = 6;
+/// Largest ×2 computed (cells of the doubled box): about 1.5 GB of work
+/// memory. The Nether castle (181×80×181) is 21 million.
+const UPSCALE_MAX_CELLS: u64 = 120_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Smart,
     Height,
     Types,
+    Upscale,
 }
 
 /// What the 3D view shows.
@@ -75,6 +83,9 @@ enum Request {
     /// Remove below the first Y, above the second.
     Height(Option<i32>, Option<i32>),
     Types(Vec<String>),
+    Upscale {
+        hollow: bool,
+    },
 }
 
 /// Inputs of a result, to know when to recompute.
@@ -87,6 +98,8 @@ struct Key {
 struct Outcome {
     /// Smart analysis details.
     analysis: Option<Analysis>,
+    /// Upscale ×2 details (then `kept` is the doubled build).
+    upscale: Option<UpscaleReport>,
     removed_count: usize,
     kept: Arc<Structure>,
     removed: Arc<Structure>,
@@ -100,6 +113,21 @@ fn compute(
     request: &Request,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Outcome, String> {
+    if let Request::Upscale { hollow } = request {
+        let (doubled, report) =
+            smart_x2_structure(structure, &UpscaleOptions { hollow: *hollow }).map_err(|e| e.to_string())?;
+        let mut removed = structure.clone();
+        removed.retain_blocks(|_| false);
+        return Ok(Outcome {
+            analysis: None,
+            upscale: Some(report),
+            removed_count: 0,
+            kept: Arc::new(doubled),
+            removed: Arc::new(removed),
+            per_state: Vec::new(),
+            total: structure.block_count(),
+        });
+    }
     let (remove, analysis) = match request {
         Request::Smart(config) => {
             let a = analyse(structure, config, cancel)?;
@@ -117,6 +145,7 @@ fn compute(
             let drop: Vec<bool> = structure.palette.iter().map(|b| ids.iter().any(|id| b.id() == id)).collect();
             (structure.states.iter().map(|&s| drop[s as usize]).collect(), None)
         }
+        Request::Upscale { .. } => unreachable!("handled above"),
     };
     let mut kept = structure.clone();
     let removed_count = kept.retain_blocks(|i| !remove[i]);
@@ -131,6 +160,7 @@ fn compute(
     per_state.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     Ok(Outcome {
         analysis,
+        upscale: None,
         removed_count,
         kept: Arc::new(kept),
         removed: Arc::new(removed),
@@ -227,6 +257,10 @@ pub struct PruneTool {
     // By type
     types: Vec<String>,
     type_filter: String,
+    // Upscale ×2
+    hollow: bool,
+    /// No ×2 of the ×2 just applied until asked: it would start on its own.
+    upscale_paused: bool,
 
     job: Option<(Key, Job<Outcome>)>,
     result: Option<(Key, Arc<Outcome>)>,
@@ -259,6 +293,8 @@ impl Default for PruneTool {
             picking: None,
             types: Vec::new(),
             type_filter: String::new(),
+            hollow: false,
+            upscale_paused: false,
             job: None,
             result: None,
             show: Show::Schematic,
@@ -298,6 +334,12 @@ impl PruneTool {
         self.types = ids.iter().map(|s| s.to_string()).collect();
     }
 
+    #[cfg(test)]
+    pub fn upscale_tab_for_test(&mut self, hollow: bool) {
+        self.tab = Tab::Upscale;
+        self.hollow = hollow;
+    }
+
     fn config(&self) -> Config {
         Config {
             skin: self.skin,
@@ -327,7 +369,23 @@ impl PruneTool {
                 ids.sort();
                 Request::Types(ids)
             }
+            Tab::Upscale => Request::Upscale { hollow: self.hollow },
         }
+    }
+
+    /// Why the ×2 is not computed for this schematic, if so.
+    fn upscale_blocked(&self, structure: &Structure) -> Option<String> {
+        let b = structure.content_bounds()?;
+        let n = b.size();
+        let cells = [n.x, n.y, n.z].iter().map(|&v| (2 * v as u64).saturating_sub(1)).product::<u64>();
+        (cells > UPSCALE_MAX_CELLS).then(|| {
+            format!(
+                "The doubled build would be {}×{}×{}: too big to compute here. Split it first.",
+                2 * n.x - 1,
+                2 * n.y - 1,
+                2 * n.z - 1
+            )
+        })
     }
 
     /// Ground level found by the last automatic analysis.
@@ -367,7 +425,9 @@ impl PruneTool {
         }
         let key = Key { revision: doc.revision, request: self.request() };
         let up_to_date = self.result.as_ref().is_some_and(|(k, _)| *k == key);
-        if !up_to_date && self.job.is_none() {
+        let upscale_held = matches!(key.request, Request::Upscale { .. })
+            && (self.upscale_paused || self.upscale_blocked(doc.structure()).is_some());
+        if !up_to_date && self.job.is_none() && !upscale_held {
             let structure = doc.structure().clone();
             let request = key.request.clone();
             let job =
@@ -379,7 +439,10 @@ impl PruneTool {
     /// Keep the 3D view in sync with `show` and the latest result.
     fn sync_preview(&mut self, cx: &mut PageContext) {
         let Some(doc) = cx.doc else { return };
-        let ours = doc.preview.as_ref().is_some_and(|p| p.label == RESULT_LABEL || p.label == REMOVED_LABEL);
+        let ours = doc
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.label == RESULT_LABEL || p.label == REMOVED_LABEL || p.label == UPSCALE_LABEL);
         // The preview was closed from the banner, or another one took over.
         if self.shown.as_ref().is_some_and(|(_, s)| *s != Show::Schematic) && !ours && !cx.busy {
             self.show = Show::Schematic;
@@ -390,8 +453,14 @@ impl PruneTool {
         if key.revision != doc.revision || cx.busy || self.shown.as_ref() == Some(&(key.clone(), self.show)) {
             return;
         }
+        // A clean-up result is not a ×2 and the other way round.
+        let upscale = matches!(key.request, Request::Upscale { .. });
+        if upscale != (self.tab == Tab::Upscale) {
+            return;
+        }
         match self.show.label() {
             Some(label) => {
+                let label = if upscale { UPSCALE_LABEL } else { label };
                 let s = if self.show == Show::Result { &outcome.kept } else { &outcome.removed };
                 cx.push(Action::Preview(Some((label.to_owned(), s.clone()))));
             }
@@ -409,17 +478,53 @@ impl PruneTool {
         let Some(doc) = cx.doc else { return };
         let current = self.result.clone().filter(|(k, _)| k.revision == doc.revision && k.request == self.request());
 
+        let upscale = self.tab == Tab::Upscale;
+        if upscale && self.show == Show::Removed {
+            self.show = Show::Result;
+        }
+
         // Pinned at the bottom: preview and the action.
         theme::footer(ui, "prune", |ui| {
             ui.horizontal(|ui| {
                 ui.label(theme::icon(icons::EYE, 15.0).color(color::TEXT_DIM));
-                theme::segmented(
-                    ui,
-                    &mut self.show,
-                    &[(Show::Schematic, "Schematic"), (Show::Result, "After"), (Show::Removed, "Removed")],
-                );
+                if upscale {
+                    theme::segmented(ui, &mut self.show, &[(Show::Schematic, "Schematic"), (Show::Result, "×2")]);
+                } else {
+                    theme::segmented(
+                        ui,
+                        &mut self.show,
+                        &[(Show::Schematic, "Schematic"), (Show::Result, "After"), (Show::Removed, "Removed")],
+                    );
+                }
             });
             ui.add_space(6.0);
+            if upscale {
+                let report = current.as_ref().and_then(|(_, o)| o.upscale.as_ref().map(|r| (r, o.kept.clone())));
+                let r = ui.add_enabled_ui(report.is_some() && !cx.busy, |ui| {
+                    let text = match &report {
+                        Some((r, _)) => {
+                            format!("{}  Apply ×2 ({} blocks)", icons::MAGIC_WAND, format_count(r.output_blocks as u64))
+                        }
+                        None => format!("{}  Apply ×2", icons::MAGIC_WAND),
+                    };
+                    theme::primary_button(ui, text)
+                        .on_hover_text("Changes the schematic (undo with Ctrl+Z). Remember to export it afterwards.")
+                });
+                if r.inner.clicked()
+                    && let Some((report, doubled)) = report
+                {
+                    let label = format!(
+                        "Smart ×2: {} blocks become {}",
+                        format_count(report.source_blocks as u64),
+                        format_count(report.output_blocks as u64)
+                    );
+                    cx.push(Action::Edit { label, kind: "upscale", structure: doubled });
+                    self.show = Show::Schematic;
+                    self.shown = None;
+                    self.upscale_paused = true;
+                }
+                return;
+            }
             let n = current.as_ref().map_or(0, |(_, o)| o.removed_count);
             let enabled = n > 0 && !cx.busy && !self.heights_conflict();
             let r = ui.add_enabled_ui(enabled, |ui| {
@@ -447,6 +552,7 @@ impl PruneTool {
                         let what = if names.len() <= 3 { names.join(", ") } else { format!("{} types", names.len()) };
                         format!("Deleted: {what} ({n} blocks)")
                     }
+                    Request::Upscale { .. } => unreachable!("upscale has its own button"),
                 };
                 cx.push(Action::Edit { label, kind: "prune", structure: o.kept.clone() });
                 self.show = Show::Schematic;
@@ -458,17 +564,29 @@ impl PruneTool {
             theme::segmented(
                 ui,
                 &mut self.tab,
-                &[(Tab::Smart, "Smart"), (Tab::Height, "By height"), (Tab::Types, "By type")],
+                &[
+                    (Tab::Smart, "Smart"),
+                    (Tab::Height, "By height"),
+                    (Tab::Types, "By type"),
+                    (Tab::Upscale, "Upscale ×2"),
+                ],
             );
             ui.add_space(6.0);
             match self.tab {
                 Tab::Smart => self.smart_ui(ui, cx),
                 Tab::Height => self.height_ui(ui, cx),
                 Tab::Types => self.types_ui(ui, cx),
+                Tab::Upscale => self.upscale_ui(ui, cx),
             }
             ui.add_space(10.0);
             theme::section_title(ui, icons::CHART_LINE_UP, "Result");
-            result_card(ui, cx, current.as_ref().map(|(_, o)| o.as_ref()), self.job.is_some());
+            let outcome = current.as_ref().map(|(_, o)| o.as_ref());
+            if self.tab == Tab::Upscale {
+                let held = self.upscale_paused || self.upscale_blocked(doc.structure()).is_some();
+                upscale_card(ui, outcome, self.job.is_some(), held);
+            } else {
+                result_card(ui, cx, outcome, self.job.is_some());
+            }
         });
         self.sync_preview(cx);
     }
@@ -662,6 +780,48 @@ impl PruneTool {
         });
     }
 
+    fn upscale_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
+        let Some(doc) = cx.doc else { return };
+        ui.label(
+            RichText::new(
+                "Makes the build twice as big in every direction while keeping its shape: walls, floors and roofs \
+                 stay one block thick, slabs and stairs keep their role, and no hole opens (seams, diagonals, \
+                 glass with light behind it). The centre line of a symmetric build stays one block wide.",
+            )
+            .color(color::TEXT_DIM)
+            .size(12.5),
+        );
+        ui.add_space(6.0);
+        theme::card(ui, |ui| {
+            ui.checkbox(&mut self.hollow, "Hollow out solid masses").on_hover_text(
+                "Removes the full opaque blocks buried on every side (26 neighbours) in other full opaque blocks: \
+                 nothing visible changes, fewer blocks to gather.",
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Kept once, against their support: torches, flowers, buttons, signs… Doors, beds and tall \
+                     plants keep both halves; fences, walls and panes reach what they touch; containers keep \
+                     their contents. Entities (item frames, armour stands) are not copied.",
+                )
+                .color(color::TEXT_FAINT)
+                .size(12.0),
+            );
+        });
+        if let Some(why) = self.upscale_blocked(doc.structure()) {
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("{}  {why}", icons::WARNING)).color(color::WARNING).size(12.0));
+        } else if self.upscale_paused {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("×2 applied.").color(color::TEXT_DIM).size(12.5));
+                if ui.small_button("Double again").clicked() {
+                    self.upscale_paused = false;
+                }
+            });
+        }
+    }
+
     fn types_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
         let Some(doc) = cx.doc else { return };
         let s = doc.structure();
@@ -738,6 +898,64 @@ impl PruneTool {
             }
         });
     }
+}
+
+fn upscale_card(ui: &mut egui::Ui, outcome: Option<&Outcome>, running: bool, held: bool) {
+    theme::card(ui, |ui| {
+        let Some(r) = outcome.and_then(|o| o.upscale.as_ref()) else {
+            ui.horizontal(|ui| {
+                if held {
+                    ui.label(RichText::new("—").color(color::TEXT_DIM));
+                } else {
+                    ui.spinner();
+                    ui.label(RichText::new(if running { "Doubling…" } else { "…" }).color(color::TEXT_DIM));
+                }
+            });
+            return;
+        };
+        let fraction = r.output_blocks as f32 / r.plain_x2_blocks.max(1) as f32;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} blocks", format_count(r.output_blocks as u64))).size(20.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(format!("{:.0}% of a plain ×2", fraction * 100.0)).color(color::TEXT_DIM))
+                    .on_hover_text("A plain ×2 turns every block into 2×2×2 blocks.");
+            });
+        });
+        theme::meter(ui, fraction, color::ACCENT);
+        ui.add_space(4.0);
+        let size = |v: litestudio_schematic::IVec3| format!("{}×{}×{}", v.x, v.y, v.z);
+        theme::kv(ui, "Size", format!("{} (was {})", size(r.output_size), size(r.source_size)));
+        theme::kv(ui, "Blocks before", format_count(r.source_blocks as u64));
+        theme::kv(
+            ui,
+            "Saved on a plain ×2",
+            format!("≈ {} stacks", format_count(r.plain_x2_blocks.saturating_sub(r.output_blocks).div_ceil(64) as u64)),
+        );
+        if r.hollowed > 0 {
+            theme::kv(ui, "Hollowed out", format_count(r.hollowed as u64));
+        }
+        if r.block_entities > 0 {
+            theme::kv(ui, "Containers, signs… kept", format_count(r.block_entities as u64));
+        }
+        if r.dropped_entities > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{}  {} entities not copied (item frames, armour stands…)",
+                    icons::WARNING,
+                    format_count(r.dropped_entities as u64)
+                ))
+                .color(color::WARNING)
+                .size(12.0),
+            );
+        }
+        if r.uncovered_octants > 0 {
+            ui.label(
+                RichText::new(format!("{}  Some small gaps could not be closed: check the preview.", icons::WARNING))
+                    .color(color::WARNING)
+                    .size(12.0),
+            );
+        }
+    });
 }
 
 fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome>, running: bool) {

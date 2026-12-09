@@ -85,6 +85,13 @@ impl Dashboard {
         });
     }
 
+    #[cfg(test)]
+    pub fn edit_first_session_for_test(&mut self) {
+        if let Some(s) = self.data.as_ref().and_then(|d| d.sessions.last()) {
+            self.form = Some(SessionForm::new(s.clone()));
+        }
+    }
+
     /// Returns false to go back to the list.
     pub fn show(
         &mut self,
@@ -118,7 +125,6 @@ impl Dashboard {
             });
             ui.add_space(32.0);
         });
-        self.session_window(ui.ctx(), cx, p);
         self.delete_window(ui.ctx(), cx, p, &mut stay);
         stay
     }
@@ -281,6 +287,29 @@ impl Dashboard {
                             .color(color::TEXT_DIM),
                     );
                 });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, format!("{}  Show what's left in 3D", icons::EYE))
+                        .on_hover_text("Opens the build on the Progress page, read from this world")
+                        .clicked()
+                    {
+                        cx.push(Action::ShowRemaining(p.id.clone()));
+                    }
+                    if ui
+                        .button(format!("{}  Read now", icons::ARROWS_CLOCKWISE))
+                        .on_hover_text("Check the world for progress now")
+                        .clicked()
+                    {
+                        cx.push(Action::ReadNow(p.id.clone()));
+                    }
+                    if ui
+                        .button(format!("{}  Unlink", icons::LINK_BREAK))
+                        .on_hover_text("Stop following this placement (it is found again if still placed)")
+                        .clicked()
+                    {
+                        cx.push(Action::Unlink(p.id.clone()));
+                    }
+                });
                 ui.horizontal(|ui| {
                     let reading = cx.tracker.reading() == Some(p.id.as_str());
                     if reading {
@@ -297,22 +326,6 @@ impl Dashboard {
                             .color(color::TEXT_FAINT)
                             .size(12.0),
                         );
-                    }
-                    if ui
-                        .add_enabled(
-                            !reading,
-                            egui::Button::new(format!("{}  Read now", icons::ARROWS_CLOCKWISE)).small(),
-                        )
-                        .clicked()
-                    {
-                        cx.push(Action::ReadNow(p.id.clone()));
-                    }
-                    if ui
-                        .small_button(format!("{}  Unlink", icons::LINK_BREAK))
-                        .on_hover_text("Stop following this placement (it is found again if still placed)")
-                        .clicked()
-                    {
-                        cx.push(Action::Unlink(p.id.clone()));
                     }
                 });
             }
@@ -489,7 +502,11 @@ impl Dashboard {
         ui.horizontal(|ui| {
             theme::section_title(ui, icons::PLAY, "Survival sessions");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button(format!("{}  Add a session", icons::PLUS)).clicked() {
+                let adding = self.form.as_ref().is_some_and(|f| f.session.id == 0);
+                if ui
+                    .add_enabled(!adding, egui::Button::new(format!("{}  Add a session", icons::PLUS)).small())
+                    .clicked()
+                {
                     let now = litestudio_store::now_ms();
                     let session = Session {
                         id: 0,
@@ -512,9 +529,10 @@ impl Dashboard {
                 }
             });
         });
-        let Some(d) = &self.data else { return };
+        let (Some(d), form, show_hidden) = (&self.data, &mut self.form, self.show_hidden) else { return };
+        let mut finished = None;
         theme::card(ui, |ui| {
-            if d.sessions.is_empty() && !(self.show_hidden && !d.hidden.is_empty()) {
+            if d.sessions.is_empty() && form.is_none() && !(show_hidden && !d.hidden.is_empty()) {
                 ui.label(
                     RichText::new(
                         "No session yet: they are recorded while you build, with the blocks of this build you place.",
@@ -524,13 +542,22 @@ impl Dashboard {
                 return;
             }
             let mut edit = None;
-            egui::Grid::new("sessions").num_columns(8).striped(true).spacing(Vec2::new(18.0, 6.0)).show(ui, |ui| {
+            egui::Grid::new("sessions").num_columns(8).striped(true).spacing(Vec2::new(16.0, 6.0)).show(ui, |ui| {
                 for h in ["Date", "Play time", "Placed", "Broken", "Progress", "Blocks/h", "Note", ""] {
                     ui.label(RichText::new(h).size(12.0).color(color::TEXT_DIM));
                 }
                 ui.end_row();
-                let rows = d.sessions.iter().rev().chain(d.hidden.iter().filter(|_| self.show_hidden));
+                if let Some(f) = form.as_mut().filter(|f| f.session.id == 0) {
+                    finished = edit_row(ui, f, p.total_blocks);
+                    ui.end_row();
+                }
+                let rows = d.sessions.iter().rev().chain(d.hidden.iter().filter(|_| show_hidden));
                 for s in rows {
+                    if let Some(f) = form.as_mut().filter(|f| f.session.id == s.id) {
+                        finished = edit_row(ui, f, p.total_blocks);
+                        ui.end_row();
+                        continue;
+                    }
                     let faint = |t: String| {
                         if s.hidden {
                             RichText::new(t).color(color::TEXT_FAINT).strikethrough()
@@ -564,7 +591,7 @@ impl Dashboard {
                                 cx.actions.push(Action::HideSession(s.id, false));
                             }
                         } else {
-                            if ui.small_button(icons::PENCIL_SIMPLE).on_hover_text("Edit").clicked() {
+                            if ui.small_button(icons::PENCIL_SIMPLE).on_hover_text("Edit this row").clicked() {
                                 edit = Some(s.clone());
                             }
                             if ui.small_button(icons::TRASH).on_hover_text("Delete (out of every total)").clicked() {
@@ -575,75 +602,25 @@ impl Dashboard {
                     ui.end_row();
                 }
             });
-            if let Some(s) = edit {
-                self.form = Some(SessionForm::new(s));
-            }
-        });
-    }
-
-    fn session_window(&mut self, ctx: &egui::Context, cx: &mut PageContext, p: &Project) {
-        let Some(form) = &mut self.form else { return };
-        let mut open = true;
-        let mut done = false;
-        let title = if form.session.id == 0 { "Add a session" } else { "Edit the session" };
-        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            let s = &mut form.session;
-            egui::Grid::new("session-form").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("Start");
-                ui.add(egui::TextEdit::singleline(&mut form.start).hint_text("2026-12-03 18:30").desired_width(160.0));
-                ui.end_row();
-                ui.label("Play time (minutes)");
-                ui.add(egui::TextEdit::singleline(&mut form.minutes).desired_width(80.0));
-                ui.end_row();
-                ui.label("Blocks of the build before");
-                ui.add(egui::DragValue::new(&mut s.built_before).range(0..=p.total_blocks));
-                ui.end_row();
-                ui.label("… and after");
-                ui.add(egui::DragValue::new(&mut s.built_after).range(0..=p.total_blocks));
-                ui.end_row();
-                ui.label("Placed");
-                ui.add(egui::DragValue::new(&mut s.placed));
-                ui.end_row();
-                ui.label("Broken");
-                ui.add(egui::DragValue::new(&mut s.removed));
-                ui.end_row();
-                ui.label("Note");
-                ui.add(egui::TextEdit::singleline(&mut s.note).desired_width(240.0));
-                ui.end_row();
-            });
-            if ui.small_button("Placed = after minus before").clicked() {
-                s.placed = s.built_after.saturating_sub(s.built_before);
-                s.removed = s.built_before.saturating_sub(s.built_after);
-            }
-            if let Some(e) = &form.error {
+            if let Some(e) = form.as_ref().and_then(|f| f.error.as_ref()) {
                 ui.label(RichText::new(e).color(color::ERROR));
             }
-            ui.add_space(6.0);
-            if theme::primary_button(ui, "Save").clicked() {
-                let start = parse_date(&form.start);
-                let minutes = form.minutes.trim().parse::<f64>().ok().filter(|m| *m >= 0.0);
-                match (start, minutes) {
-                    (Some(start), Some(m)) => {
-                        let play = (m * 60_000.0) as i64;
-                        s.start = start;
-                        s.end = start + play.max(1);
-                        s.play_ms = Some(play);
-                        if s.id == 0 {
-                            cx.actions.push(Action::AddSession(p.id.clone(), s.clone()));
-                        } else {
-                            cx.actions.push(Action::SaveSession(s.clone()));
-                        }
-                        done = true;
-                    }
-                    (None, _) => {
-                        form.error = Some(format!("Start: use the form {}", format_date(litestudio_store::now_ms())))
-                    }
-                    (_, None) => form.error = Some("Play time: a number of minutes".into()),
-                }
+            if let Some(s) = edit {
+                *form = Some(SessionForm::new(s));
             }
         });
-        if !open || done {
-            self.form = None;
+        match finished {
+            Some(true) => {
+                if let Some(s) = self.form.take().map(|f| f.session) {
+                    cx.actions.push(if s.id == 0 {
+                        Action::AddSession(p.id.clone(), s)
+                    } else {
+                        Action::SaveSession(s)
+                    });
+                }
+            }
+            Some(false) => self.form = None,
+            None => {}
         }
     }
 
@@ -751,9 +728,61 @@ impl SessionForm {
     }
 }
 
+/// A session being edited, in its row of the table. Returns `Some(true)` to
+/// save it (once its fields check out), `Some(false)` to cancel.
+fn edit_row(ui: &mut egui::Ui, f: &mut SessionForm, total: u64) -> Option<bool> {
+    let enter = |r: egui::Response| r.lost_focus() && r.ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut save =
+        enter(ui.add(egui::TextEdit::singleline(&mut f.start).hint_text("2026-12-03 18:30").desired_width(140.0)));
+    ui.horizontal(|ui| {
+        save |= enter(ui.add(egui::TextEdit::singleline(&mut f.minutes).desired_width(42.0)));
+        ui.label(RichText::new("min").color(color::TEXT_DIM));
+    });
+    let s = &mut f.session;
+    ui.add(egui::DragValue::new(&mut s.placed).prefix("+"));
+    ui.add(egui::DragValue::new(&mut s.removed).prefix("−"));
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut s.built_before).range(0..=total));
+        ui.label("to");
+        ui.add(egui::DragValue::new(&mut s.built_after).range(0..=total));
+    });
+    if ui.small_button("= progress").on_hover_text("Placed and broken from the progress").clicked() {
+        s.placed = s.built_after.saturating_sub(s.built_before);
+        s.removed = s.built_before.saturating_sub(s.built_after);
+    }
+    save |= enter(ui.add(egui::TextEdit::singleline(&mut s.note).hint_text("Note").desired_width(140.0)));
+    let mut result = None;
+    ui.horizontal(|ui| {
+        if ui.small_button(RichText::new(icons::CHECK).color(color::ACCENT)).on_hover_text("Save (Enter)").clicked() {
+            save = true;
+        }
+        if ui.small_button(icons::X).on_hover_text("Cancel").clicked() {
+            result = Some(false);
+        }
+    });
+    if save {
+        let start = parse_date(&f.start);
+        let minutes = f.minutes.trim().parse::<f64>().ok().filter(|m| *m >= 0.0);
+        match (start, minutes) {
+            (Some(start), Some(m)) => {
+                let play = (m * 60_000.0) as i64;
+                f.session.start = start;
+                f.session.end = start + play.max(1);
+                f.session.play_ms = Some(play);
+                f.error = None;
+                result = Some(true);
+            }
+            (None, _) => f.error = Some(format!("Date: like {}", format_date(litestudio_store::now_ms()))),
+            (_, None) => f.error = Some("Play time: a number of minutes".into()),
+        }
+    }
+    result
+}
+
 pub fn tool_name(kind: &str) -> &str {
     match kind {
         "prune" => "Clean up",
+        "upscale" => "Upscale ×2",
         "replace" => "Replace",
         "inspect" => "Inspector",
         "progress" => "Progress",

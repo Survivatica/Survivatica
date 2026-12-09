@@ -1963,7 +1963,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litestudio"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "chrono",
  "eframe",
@@ -1980,6 +1980,7 @@ dependencies = [
  "litestudio-split",
  "litestudio-store",
  "litestudio-substitute",
+ "litestudio-upscale",
  "litestudio-world",
  "log",
  "png",
@@ -1995,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-assets"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "litestudio-mesh",
  "litestudio-schematic",
@@ -2010,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-compare"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "glam",
  "litestudio-schematic",
@@ -2020,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-materials"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "litestudio-schematic",
  "serde",
@@ -2029,7 +2030,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-mesh"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2040,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-nbt"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "flate2",
  "indexmap",
@@ -2049,7 +2050,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-prune"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "glam",
  "litestudio-materials",
@@ -2059,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-render"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2075,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-schematic"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "glam",
  "litestudio-nbt",
@@ -2086,7 +2087,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-split"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "litestudio-materials",
  "litestudio-nbt",
@@ -2097,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-store"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2108,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "litestudio-substitute"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "litestudio-assets",
  "litestudio-materials",
@@ -2119,8 +2120,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "litestudio-upscale"
+version = "0.1.3"
+dependencies = [
+ "glam",
+ "litestudio-materials",
+ "litestudio-mesh",
+ "litestudio-schematic",
+]
+
+[[package]]
 name = "litestudio-world"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "glam",
  "litestudio-nbt",

@@ -31,6 +31,13 @@ pub use view::ViewMode;
 use view::{LABEL_PREFIX, PLANNED_TINT, view_structure};
 use world::{Reading, WorldSource};
 
+/// Schematic → world placement, from the capture → schematic transform of a
+/// world area whose corner is `area_min`.
+fn placement_of(capture_to_base: &Transform, area_min: IVec3) -> Transform {
+    let inv = capture_to_base.inverse();
+    Transform::new(inv.rotation, inv.mirror, inv.offset + area_min)
+}
+
 /// Wrong blocks drawn as red boxes at most (more would clutter the view).
 const MAX_WRONG_BOXES: usize = 3000;
 
@@ -176,6 +183,48 @@ impl ProgressTool {
         }));
     }
 
+    /// Show what is left of a project's build, read from its world.
+    pub fn follow(&mut self, ctx: &egui::Context, link: &litestudio_store::Link, schematic: PathBuf) {
+        const ROTATIONS: [&str; 4] = ["NONE", "CLOCKWISE_90", "CLOCKWISE_180", "COUNTERCLOCKWISE_90"];
+        let placement = litestudio_world::litematica::Placement {
+            name: "Project".into(),
+            schematic,
+            origin: IVec3::from_array(link.origin),
+            rotation: ROTATIONS[usize::from(link.quarter_turns % 4)].into(),
+            mirror: link.mirror.clone(),
+            enabled: true,
+            source: PathBuf::new(),
+        };
+        let dimension = litestudio_world::Dimension::from_id(&link.dimension).unwrap_or_default();
+        self.source = SourceKind::World;
+        self.view = ViewMode::Remaining;
+        self.preview = true;
+        self.world.follow(ctx, link.world_path.clone(), dimension, placement);
+    }
+
+    /// Where the build stands in the world read, as a project link (from
+    /// the alignment found and the area read).
+    fn link(&self, cmp: &Comparison) -> Option<litestudio_store::Link> {
+        let world = self.world.world.as_ref()?;
+        let area = self.world.area_bounds()?;
+        let t = placement_of(&cmp.transform, area.min);
+        Some(litestudio_store::Link {
+            world_path: world.root.clone(),
+            world_name: world.name.clone(),
+            dimension: self.world.dimension.id().into(),
+            origin: t.offset.to_array(),
+            quarter_turns: t.rotation.quarter_turns(),
+            mirror: match t.mirror {
+                Mirror::X => "FRONT_BACK",
+                Mirror::Z => "LEFT_RIGHT",
+                Mirror::None => "NONE",
+            }
+            .into(),
+            source: "manual".into(),
+            linked_at: litestudio_store::now_ms(),
+        })
+    }
+
     /// Read `world` around `center`, as the page would after choosing it.
     #[cfg(test)]
     pub fn read_world_for_test(&mut self, ctx: &egui::Context, base: &Structure, world: PathBuf, center: IVec3) {
@@ -271,6 +320,11 @@ impl ProgressTool {
 
     fn poll(&mut self, cx: &mut PageContext) {
         let Some(doc) = cx.doc else { return };
+        if self.world.take_want_read()
+            && let Err(e) = self.world.start_read(&cx.ctx, doc.structure())
+        {
+            cx.notify(Level::Error, e);
+        }
         if let Some(r) = self.dialog.as_mut().and_then(Job::poll) {
             self.dialog = None;
             if let Ok(Some(path)) = r {
@@ -585,6 +639,7 @@ impl ProgressTool {
 
             // 4. View and actions.
             let Some(cmp) = self.latest(doc.revision).cloned() else { return };
+            let follow_link = if world_source { self.link(&cmp) } else { None };
             ui.add_space(10.0);
             theme::section_title(ui, icons::EYE, "4. View");
             theme::card(ui, |ui| {
@@ -646,6 +701,17 @@ impl ProgressTool {
                         self.shown = None;
                     }
                 });
+                if let Some(link) = follow_link.clone()
+                    && ui
+                        .button(format!("{}  Follow as a project", icons::KANBAN))
+                        .on_hover_text(
+                            "Start a project for this schematic, linked to this place in the world: its progress \
+                             is then recorded while the app runs",
+                        )
+                        .clicked()
+                {
+                    cx.push(Action::FollowAsProject(Box::new(link)));
+                }
                 if ui
                     .add_enabled(
                         self.export_dialog.is_none() && self.export_write.is_none(),

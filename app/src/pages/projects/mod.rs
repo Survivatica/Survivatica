@@ -4,8 +4,6 @@
 mod dashboard;
 mod stats;
 
-use std::collections::HashMap;
-
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, Sense, Stroke, Vec2};
 use litestudio_store::{Project, Status};
 
@@ -26,8 +24,6 @@ pub struct ProjectsPage {
     /// `None`: every status.
     filter: Option<Status>,
     selected: Option<String>,
-    /// Preview textures by project id (`None`: no image).
-    previews: HashMap<String, Option<Preview>>,
     dashboard: dashboard::Dashboard,
 }
 
@@ -60,52 +56,20 @@ pub fn project_color(p: &Project) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// A project's preview image, cropped to the build (the image around it is
-/// transparent), drawn centred on the project's colour.
-#[derive(Clone)]
-pub struct Preview {
-    tex: egui::TextureHandle,
-    /// Part of the texture holding the build.
-    uv: egui::Rect,
-    /// Width / height of that part.
-    aspect: f32,
-}
-
-impl Preview {
-    fn load(ctx: &egui::Context, path: &std::path::Path, id: &str) -> Option<Self> {
-        let (rgba, [w, h]) = crate::projects::read_png(path)?;
-        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-        for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
-            if px[3] > 0 {
-                let (x, y) = (i % w, i / w);
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-            }
-        }
-        if x1 <= x0 || y1 <= y0 {
-            return None;
-        }
-        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-        let tex = ctx.load_texture(format!("project-preview-{id}"), image, egui::TextureOptions::LINEAR);
-        let uv = egui::Rect::from_min_max(
-            egui::pos2(x0 as f32 / w as f32, y0 as f32 / h as f32),
-            egui::pos2(x1 as f32 / w as f32, y1 as f32 / h as f32),
-        );
-        Some(Self { tex, uv, aspect: (x1 - x0) as f32 / (y1 - y0) as f32 })
-    }
-
-    /// Draw the build in `square`, a `margin` (fraction of its side) from its edges.
-    pub fn paint(&self, painter: &egui::Painter, square: egui::Rect, margin: f32) {
-        let inner = square.shrink(square.width().min(square.height()) * margin);
-        let size = if self.aspect >= inner.width() / inner.height() {
-            Vec2::new(inner.width(), inner.width() / self.aspect)
-        } else {
-            Vec2::new(inner.height() * self.aspect, inner.height())
-        };
-        painter.image(self.tex.id(), egui::Rect::from_center_size(inner.center(), size), self.uv, Color32::WHITE);
-    }
-}
+pub use crate::thumbnails::Thumbnail as Preview;
 
 impl ProjectsPage {
+    /// Show this project's dashboard.
+    pub fn select(&mut self, id: &str) {
+        self.tab = Tab::Projects;
+        self.selected = Some(id.to_owned());
+    }
+
+    #[cfg(test)]
+    pub fn edit_first_session_for_test(&mut self) {
+        self.dashboard.edit_first_session_for_test();
+    }
+
     /// Show this project's dashboard (`None`: the list).
     #[cfg(test)]
     pub fn open_for_test(&mut self, id: Option<&str>, stats: bool) {
@@ -113,17 +77,10 @@ impl ProjectsPage {
         self.selected = id.map(str::to_owned);
     }
 
-    /// The preview of a project, loaded once.
-    fn preview(&mut self, ctx: &egui::Context, cx: &PageContext, id: &str) -> Option<Preview> {
-        self.previews
-            .entry(id.to_owned())
-            .or_insert_with(|| Preview::load(ctx, &cx.library.store.as_ref()?.project_preview(id), id))
-            .clone()
-    }
-
-    /// A project was created or deleted: its preview may have changed.
-    pub fn forget_preview(&mut self, id: &str) {
-        self.previews.remove(id);
+    /// The preview of a project (reloaded when its image changes).
+    fn preview(&mut self, ctx: &egui::Context, cx: &mut PageContext, id: &str) -> Option<Preview> {
+        let path = cx.library.store.as_ref()?.project_preview(id);
+        cx.thumbnails.get(ctx, &path)
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {

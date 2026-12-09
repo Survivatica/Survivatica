@@ -231,7 +231,7 @@ impl InspectTool {
         ui.add(
             egui::TextEdit::singleline(&mut self.palette_filter)
                 .id(crate::pages::search_id())
-                .hint_text(format!("{}  Filtrer…", icons::MAGNIFYING_GLASS))
+                .hint_text(format!("{}  Filter…", icons::MAGNIFYING_GLASS))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(4.0);

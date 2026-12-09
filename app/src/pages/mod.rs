@@ -26,7 +26,7 @@ pub use progress::legacy_journal_path;
 pub use projects::ProjectsPage;
 pub use prune::PruneTool;
 pub use replace::{PREVIEW_LABEL as REPLACE_PREVIEW, ReplacePage, apply_mapping};
-pub use settings::SettingsWindow;
+pub use settings::{SHORTCUTS, SettingsPage, SettingsSection};
 pub use split::SplitTool;
 
 use crate::document::Document;
@@ -45,16 +45,22 @@ pub enum Page {
     Prune,
     Split,
     Progress,
+    Settings,
 }
 
 impl Page {
     /// Every page, in the rail's order.
+    /// Pages reached with Ctrl+1…7, in the rail's order: home, the tools for
+    /// the open schematic, then projects.
     pub const ALL: [Page; 7] =
-        [Page::Home, Page::Projects, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
+        [Page::Home, Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split, Page::Projects];
+
+    /// The tools working on the open schematic, in the order of the workflow.
+    pub const TOOLS: [Page; 5] = [Page::Inspect, Page::Prune, Page::Replace, Page::Progress, Page::Split];
 
     /// Shown without an open schematic.
     pub fn standalone(self) -> bool {
-        matches!(self, Page::Home | Page::Projects)
+        matches!(self, Page::Home | Page::Projects | Page::Settings)
     }
 
     /// The page's icon: the same in the rail, the panel heading and the home page.
@@ -62,6 +68,7 @@ impl Page {
         match self {
             Page::Home => crate::icons::HOUSE,
             Page::Projects => crate::icons::KANBAN,
+            Page::Settings => crate::icons::GEAR,
             Page::Inspect => crate::icons::CUBE,
             Page::Prune => crate::icons::BROOM,
             Page::Replace => crate::icons::SWAP,
@@ -74,6 +81,7 @@ impl Page {
         match self {
             Page::Home => "Home",
             Page::Projects => "Projects",
+            Page::Settings => "Settings",
             Page::Inspect => "Inspector",
             Page::Replace => "Replace & simplify",
             Page::Prune => "Clean up",
@@ -120,6 +128,12 @@ pub enum Action {
     ReadNow(String),
     /// Open a project's schematic in the viewer.
     OpenProject(String),
+    /// Show a project's dashboard.
+    ShowProject(String),
+    /// Open a project and show what is left to build, read from its world.
+    ShowRemaining(String),
+    /// Start a project from the open schematic, at this place in a world.
+    FollowAsProject(Box<litestudio_store::Link>),
     SaveSession(litestudio_store::Session),
     AddSession(String, litestudio_store::Session),
     HideSession(i64, bool),
@@ -139,7 +153,8 @@ pub enum Action {
     },
     /// Save the current content as a new .litematic.
     ExportDialog,
-    OpenSettings,
+    /// The settings page, at a section if given.
+    OpenSettings(Option<SettingsSection>),
     /// Find blocks in the build, zone by zone, in the 3D view.
     Locate(crate::locator::LocateRequest),
 }
@@ -246,6 +261,7 @@ pub struct PageContext<'a> {
     pub resources: &'a mut Resources,
     pub library: &'a Library,
     pub tracker: &'a crate::tracker::Tracker,
+    pub thumbnails: &'a mut crate::thumbnails::Thumbnails,
     pub actions: &'a mut Vec<Action>,
 }
 
