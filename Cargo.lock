@@ -2119,6 +2119,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "litestudio-upscale"
+version = "0.1.2"
+dependencies = [
+ "glam",
+ "litestudio-materials",
+ "litestudio-mesh",
+ "litestudio-schematic",
+]
+
+[[package]]
 name = "litestudio-world"
 version = "0.1.2"
 dependencies = [

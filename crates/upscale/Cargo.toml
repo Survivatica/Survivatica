@@ -1,0 +1,16 @@
+[package]
+name = "litestudio-upscale"
+description = "Smart ×2: double a build while keeping walls and floors one block thick, with no hole"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+glam = "0.34.3"
+litestudio-materials = { version = "0.1.0", path = "../materials" }
+litestudio-mesh = { version = "0.1.0", path = "../mesh" }
+litestudio-schematic = { version = "0.1.0", path = "../schematic" }
+
+[lints]
+workspace = true
