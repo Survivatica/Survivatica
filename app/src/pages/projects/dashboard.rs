@@ -782,6 +782,7 @@ fn edit_row(ui: &mut egui::Ui, f: &mut SessionForm, total: u64) -> Option<bool> 
 pub fn tool_name(kind: &str) -> &str {
     match kind {
         "prune" => "Clean up",
+        "upscale" => "Upscale ×2",
         "replace" => "Replace",
         "inspect" => "Inspector",
         "progress" => "Progress",

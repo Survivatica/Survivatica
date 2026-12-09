@@ -190,9 +190,29 @@ fn quarter_turn_mismatch(dims: IVec3, occupied: impl Fn(IVec3) -> bool) -> Optio
     (total > 0).then(|| bad as f64 / total as f64)
 }
 
+/// Smart ×2 of a schematic file: one region named after the first source
+/// region.
 pub fn smart_x2(lit: &Litematic, opts: &Options) -> Result<Output> {
-    let catalog = BlockCatalog::embedded();
     let st = Structure::from_litematic(lit)?;
+    let (result, report) = smart_x2_structure(&st, opts)?;
+    let region_name = lit.regions.first().map_or_else(|| "x2".to_owned(), |r| format!("{} x2", r.name));
+    let region = OutputRegion {
+        name: region_name,
+        bounds: result.source_boxes[0],
+        blocks: (0..result.states.len() as u32).collect(),
+        tile_entities: (0..result.tile_entities.len()).collect(),
+        entities: Vec::new(),
+        block_ticks: Vec::new(),
+        fluid_ticks: Vec::new(),
+    };
+    let litematic = result.to_litematic(&[region], result.metadata.clone())?;
+    Ok(Output { litematic, report })
+}
+
+/// Smart ×2 of a loaded structure (the app's open document). The result's
+/// min corner is twice the source's content min corner.
+pub fn smart_x2_structure(st: &Structure, opts: &Options) -> Result<(Structure, Report)> {
+    let catalog = BlockCatalog::embedded();
     let bounds = st.content_bounds().ok_or_else(|| Error::Format("empty schematic".into()))?;
     let n = bounds.size();
     let mut src = Src {
@@ -636,18 +656,7 @@ pub fn smart_x2(lit: &Litematic, opts: &Options) -> Result<Output> {
         version: st.version,
         sub_version: st.sub_version,
         data_version: st.data_version,
-        metadata: metadata.clone(),
+        metadata,
     };
-    let region_name = lit.regions.first().map_or_else(|| "x2".to_owned(), |r| format!("{} x2", r.name));
-    let region = OutputRegion {
-        name: region_name,
-        bounds: box_,
-        blocks: (0..result.states.len() as u32).collect(),
-        tile_entities: (0..result.tile_entities.len()).collect(),
-        entities: Vec::new(),
-        block_ticks: Vec::new(),
-        fluid_ticks: Vec::new(),
-    };
-    let litematic = result.to_litematic(&[region], metadata)?;
-    Ok(Output { litematic, report })
+    Ok((result, report))
 }

@@ -24,6 +24,7 @@ litestudio-schematic = { version = "0.1.0", path = "../crates/schematic" }
 litestudio-store = { version = "0.1.0", path = "../crates/store" }
 litestudio-split = { version = "0.1.0", path = "../crates/split" }
 litestudio-substitute = { version = "0.1.0", path = "../crates/substitute" }
+litestudio-upscale = { version = "0.1.0", path = "../crates/upscale" }
 litestudio-world = { version = "0.1.0", path = "../crates/world" }
 log = "0.4.35"
 png = "0.18.1"

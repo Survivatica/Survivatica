@@ -162,6 +162,30 @@ fn ui_snapshots() {
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
 
+    // Upscale ×2: the preview, then applied (one undoable edit).
+    let before = harness.state().structure_for_test();
+    let expected = litestudio_upscale::smart_x2_structure(&before, &Default::default()).unwrap();
+    harness.state_mut().prune_tool_for_test().upscale_tab_for_test(false);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(false));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03m-prune-upscale");
+    {
+        use egui_kittest::kittest::Queryable;
+        harness.get_by_label_contains("Apply ×2").click();
+    }
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    let after = harness.state().structure_for_test();
+    assert_eq!(after.block_count(), expected.1.output_blocks, "the ×2 was applied");
+    assert_eq!(after.block_count(), expected.0.block_count());
+    save(&mut harness, "03n-prune-upscale-applied");
+    harness.state_mut().apply_for_test(&ctx, vec![crate::pages::Action::Undo]);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    assert_eq!(harness.state().structure_for_test().block_count(), before.block_count(), "undo");
+
     harness.state_mut().navigate_for_test(Page::Split);
     harness.state_mut().split_tool_for_test().set_capacity_for_test(120);
     harness.run_steps(2);
