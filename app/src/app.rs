@@ -1672,10 +1672,14 @@ impl eframe::App for LitestudioApp {
                     }
                 });
             // Region boxes on the split tool (or while showing only a selection),
-            // wrong blocks while previewing the progress result.
+            // wrong blocks while previewing the progress result, interior zones
+            // on the clean-up tool.
             let mut overlays = self.split.tick(&mut cx, page == Page::Split);
             self.progress.tick(&mut cx);
             overlays.extend(self.progress.overlays(&cx));
+            if page == Page::Prune {
+                overlays.extend(self.prune.overlays(&cx));
+            }
             cx.viewport.set_overlays(overlays);
         }
         let mut toolbar = None;

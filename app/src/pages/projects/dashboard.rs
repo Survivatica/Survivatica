@@ -783,6 +783,7 @@ pub fn tool_name(kind: &str) -> &str {
     match kind {
         "prune" => "Clean up",
         "upscale" => "Upscale ×2",
+        "interiors" => "Interiors",
         "replace" => "Replace",
         "inspect" => "Inspector",
         "progress" => "Progress",
