@@ -1,9 +1,13 @@
-//! Clean up: take blocks out of the schematic, three ways, or double it.
+//! Clean up: take blocks out of the schematic, four ways, or double it.
 //! * **Smart**: the blocks nobody will ever see (terrain saved under
 //!   the build, dark caves, the core of solid walls), see `litestudio_prune`.
 //! * **By height**: everything below and/or above a height, typed or
 //!   picked on a block in the 3D view.
 //! * **By type**: every block of the chosen types (all the water...).
+//! * **Interiors**: the inside of the buildings (furniture, inner walls,
+//!   floors between storeys), keeping their shell and the big halls that
+//!   open wide, see `litestudio_interiors`. Unsure zones are kept until
+//!   included from a list or by clicking them in the 3D view.
 //! * **Upscale ×2**: the build twice as big with walls and floors still one
 //!   block thick and no holes, see `litestudio_upscale`.
 //!
@@ -15,6 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Align, Layout, RichText};
+use litestudio_interiors::{Analysis as InteriorAnalysis, Config as InteriorConfig, Doubt};
 use litestudio_prune::{Analysis, Config, Ground, analyse};
 use litestudio_schematic::Structure;
 use litestudio_upscale::{Options as UpscaleOptions, Report as UpscaleReport, smart_x2_structure};
@@ -25,10 +30,19 @@ use crate::jobs::Job;
 use crate::notifications::Level;
 use crate::resources::IconKey;
 use crate::theme::{self, color, format_count};
+use crate::viewport::OverlayBox;
 
 const RESULT_LABEL: &str = "after clean-up";
 const REMOVED_LABEL: &str = "blocks removed by the clean-up";
 const UPSCALE_LABEL: &str = "smart ×2";
+const UNSURE_LABEL: &str = "unsure interiors";
+/// Kept unsure zones in the "Unsure" view (sRGB) and their boxes (linear).
+const UNSURE_TINT: [u8; 3] = [255, 150, 30];
+const UNSURE_BOX: [f32; 4] = [1.0, 0.45, 0.05, 1.0];
+const INCLUDED_BOX: [f32; 4] = [0.9, 0.12, 0.08, 1.0];
+const HALL_BOX: [f32; 4] = [0.15, 0.45, 1.0, 1.0];
+/// Unsure zones listed in the panel (the others are reached by clicking).
+const LISTED_ZONES: usize = 40;
 /// Block types listed under the result.
 const TOP_TYPES: usize = 6;
 /// Largest ×2 computed (cells of the doubled box): about 1.5 GB of work
@@ -40,6 +54,7 @@ enum Tab {
     Smart,
     Height,
     Types,
+    Interiors,
     Upscale,
 }
 
@@ -49,6 +64,8 @@ enum Show {
     Schematic,
     Result,
     Removed,
+    /// What the unsure interior zones would take.
+    Unsure,
 }
 
 impl Show {
@@ -57,6 +74,7 @@ impl Show {
             Show::Schematic => None,
             Show::Result => Some(RESULT_LABEL),
             Show::Removed => Some(REMOVED_LABEL),
+            Show::Unsure => Some(UNSURE_LABEL),
         }
     }
 }
@@ -83,6 +101,11 @@ enum Request {
     /// Remove below the first Y, above the second.
     Height(Option<i32>, Option<i32>),
     Types(Vec<String>),
+    Interiors {
+        config: InteriorConfig,
+        /// Zones (by anchor) included or kept against the default, sorted.
+        choices: Vec<([i32; 3], bool)>,
+    },
     Upscale {
         hollow: bool,
     },
@@ -100,6 +123,7 @@ struct Outcome {
     analysis: Option<Analysis>,
     /// Upscale ×2 details (then `kept` is the doubled build).
     upscale: Option<UpscaleReport>,
+    interiors: Option<InteriorsOutcome>,
     removed_count: usize,
     kept: Arc<Structure>,
     removed: Arc<Structure>,
@@ -108,10 +132,23 @@ struct Outcome {
     total: usize,
 }
 
+/// Details of an interior removal.
+struct InteriorsOutcome {
+    analysis: Arc<InteriorAnalysis>,
+    /// Zones removed (same indices as `analysis.zones`).
+    included: Vec<bool>,
+    /// What the unsure zones take: included ones in their colours, kept ones
+    /// with palette entries from `tint_from` on (drawn tinted).
+    unsure: Arc<Structure>,
+    tint_from: u32,
+    entities_removed: usize,
+}
+
 fn compute(
     structure: &Structure,
     request: &Request,
     cancel: &std::sync::atomic::AtomicBool,
+    cache: Option<Arc<InteriorAnalysis>>,
 ) -> Result<Outcome, String> {
     if let Request::Upscale { hollow } = request {
         let (doubled, report) =
@@ -121,12 +158,52 @@ fn compute(
         return Ok(Outcome {
             analysis: None,
             upscale: Some(report),
+            interiors: None,
             removed_count: 0,
             kept: Arc::new(doubled),
             removed: Arc::new(removed),
             per_state: Vec::new(),
             total: structure.block_count(),
         });
+    }
+    if let Request::Interiors { config, choices } = request {
+        let analysis = match cache {
+            Some(a) => a,
+            None => Arc::new(litestudio_interiors::analyse(structure, config, cancel)?),
+        };
+        let included: Vec<bool> = analysis
+            .zones
+            .iter()
+            .map(|z| {
+                let a = z.anchor.to_array();
+                choices.iter().find(|(c, _)| *c == a).map_or(z.is_sure(), |&(_, on)| on)
+            })
+            .collect();
+        let unsure = |i: usize| !analysis.zones[i].is_sure();
+        let r = analysis.removal(structure, |i| included[i]);
+        let taken = analysis.removal(structure, |i| unsure(i) && included[i]);
+        let kept = analysis.removal(structure, |i| unsure(i) && !included[i]);
+        let tint_from = structure.palette.len() as u32;
+        let mut view = structure.clone();
+        view.palette.extend(structure.palette.iter().cloned());
+        for (st, &k) in view.states.iter_mut().zip(&kept.remove) {
+            if k {
+                *st += tint_from;
+            }
+        }
+        view.retain_blocks(|i| taken.remove[i] || kept.remove[i]);
+        view.entities.clear();
+        let mut outcome = removal_outcome(structure, &r.remove, None);
+        outcome.kept = Arc::new(r.kept(structure));
+        outcome.removed = Arc::new(r.removed_only(structure));
+        outcome.interiors = Some(InteriorsOutcome {
+            analysis,
+            included,
+            unsure: Arc::new(view),
+            tint_from,
+            entities_removed: r.entities_removed,
+        });
+        return Ok(outcome);
     }
     let (remove, analysis) = match request {
         Request::Smart(config) => {
@@ -145,28 +222,34 @@ fn compute(
             let drop: Vec<bool> = structure.palette.iter().map(|b| ids.iter().any(|id| b.id() == id)).collect();
             (structure.states.iter().map(|&s| drop[s as usize]).collect(), None)
         }
-        Request::Upscale { .. } => unreachable!("handled above"),
+        Request::Upscale { .. } | Request::Interiors { .. } => unreachable!("handled above"),
     };
+    Ok(removal_outcome(structure, &remove, analysis))
+}
+
+/// The schematic split by `remove` (one flag per block).
+fn removal_outcome(structure: &Structure, remove: &[bool], analysis: Option<Analysis>) -> Outcome {
     let mut kept = structure.clone();
     let removed_count = kept.retain_blocks(|i| !remove[i]);
     let mut removed = structure.clone();
     removed.retain_blocks(|i| remove[i]);
     let mut counts = vec![0u64; structure.palette.len()];
-    for (&st, _) in structure.states.iter().zip(&remove).filter(|(_, r)| **r) {
+    for (&st, _) in structure.states.iter().zip(remove).filter(|(_, r)| **r) {
         counts[st as usize] += 1;
     }
     let mut per_state: Vec<(u32, u64)> =
         counts.into_iter().enumerate().filter(|&(_, n)| n > 0).map(|(i, n)| (i as u32, n)).collect();
     per_state.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
-    Ok(Outcome {
+    Outcome {
         analysis,
         upscale: None,
+        interiors: None,
         removed_count,
         kept: Arc::new(kept),
         removed: Arc::new(removed),
         per_state,
         total: structure.block_count(),
-    })
+    }
 }
 
 /// Does a block name belong to a group.
@@ -257,6 +340,15 @@ pub struct PruneTool {
     // By type
     types: Vec<String>,
     type_filter: String,
+    // Interiors
+    interior: InteriorConfig,
+    /// Zones (by anchor) included or kept against their default.
+    zone_choices: HashMap<[i32; 3], bool>,
+    /// Clicks in the 3D view include or keep a zone.
+    picking_zone: bool,
+    show_halls: bool,
+    /// Last interior analysis (revision, settings): reused when only the choices change.
+    interior_cache: Option<(u64, InteriorConfig, Arc<InteriorAnalysis>)>,
     // Upscale ×2
     hollow: bool,
     /// No ×2 of the ×2 just applied until asked: it would start on its own.
@@ -293,6 +385,11 @@ impl Default for PruneTool {
             picking: None,
             types: Vec::new(),
             type_filter: String::new(),
+            interior: InteriorConfig::default(),
+            zone_choices: HashMap::new(),
+            picking_zone: false,
+            show_halls: false,
+            interior_cache: None,
             hollow: false,
             upscale_paused: false,
             job: None,
@@ -335,6 +432,27 @@ impl PruneTool {
     }
 
     #[cfg(test)]
+    pub fn interiors_tab_for_test(&mut self, large_room: u32) {
+        self.tab = Tab::Interiors;
+        self.interior.large_room = large_room;
+    }
+
+    /// Include every unsure zone of the last analysis.
+    #[cfg(test)]
+    pub fn include_unsure_for_test(&mut self) {
+        if let Some((_, _, a)) = &self.interior_cache {
+            for z in a.zones.iter().filter(|z| !z.is_sure()) {
+                self.zone_choices.insert(z.anchor.to_array(), true);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn show_unsure_for_test(&mut self) {
+        self.show = Show::Unsure;
+    }
+
+    #[cfg(test)]
     pub fn upscale_tab_for_test(&mut self, hollow: bool) {
         self.tab = Tab::Upscale;
         self.hollow = hollow;
@@ -369,8 +487,58 @@ impl PruneTool {
                 ids.sort();
                 Request::Types(ids)
             }
+            Tab::Interiors => {
+                let mut choices: Vec<([i32; 3], bool)> = self.zone_choices.iter().map(|(&a, &on)| (a, on)).collect();
+                choices.sort();
+                Request::Interiors { config: self.interior, choices }
+            }
             Tab::Upscale => Request::Upscale { hollow: self.hollow },
         }
+    }
+
+    /// The interior analysis of the open schematic with the current settings.
+    fn interior_analysis(&self, revision: u64) -> Option<&Arc<InteriorAnalysis>> {
+        self.interior_cache.as_ref().filter(|(r, c, _)| *r == revision && *c == self.interior).map(|(_, _, a)| a)
+    }
+
+    /// Is a zone removed with the current choices.
+    fn zone_included(&self, z: &litestudio_interiors::Zone) -> bool {
+        self.zone_choices.get(&z.anchor.to_array()).copied().unwrap_or(z.is_sure())
+    }
+
+    fn set_zone(&mut self, z: &litestudio_interiors::Zone, on: bool) {
+        if on == z.is_sure() {
+            self.zone_choices.remove(&z.anchor.to_array());
+        } else {
+            self.zone_choices.insert(z.anchor.to_array(), on);
+        }
+    }
+
+    /// Boxes drawn over the 3D view: unsure zones (orange, red once
+    /// included), sure zones kept by hand (orange), big halls kept (blue).
+    pub fn overlays(&self, cx: &PageContext) -> Vec<OverlayBox> {
+        let Some(doc) = cx.doc else { return Vec::new() };
+        if self.tab != Tab::Interiors {
+            return Vec::new();
+        }
+        let Some(a) = self.interior_analysis(doc.revision) else { return Vec::new() };
+        let mut out: Vec<OverlayBox> = a
+            .zones
+            .iter()
+            .filter_map(|z| {
+                let on = self.zone_included(z);
+                match (z.is_sure(), on) {
+                    (false, true) => Some(INCLUDED_BOX),
+                    (false, false) | (true, false) => Some(UNSURE_BOX),
+                    (true, true) => None,
+                }
+                .map(|color| OverlayBox { bounds: z.bounds, color })
+            })
+            .collect();
+        if self.show_halls {
+            out.extend(a.halls.iter().map(|h| OverlayBox { bounds: h.bounds, color: HALL_BOX }));
+        }
+        out
     }
 
     /// Why the ×2 is not computed for this schematic, if so.
@@ -405,21 +573,39 @@ impl PruneTool {
             self.above = b.max.y - 1;
             self.heights_ready = true;
         }
-        if let Some(picked) = cx.viewport.take_picked()
-            && let Some(bound) = self.picking.take()
-        {
-            match bound {
-                Bound::Below => (self.below_on, self.below) = (true, picked.pos.y),
-                Bound::Above => (self.above_on, self.above) = (true, picked.pos.y),
+        if let Some(picked) = cx.viewport.take_picked() {
+            if self.picking_zone {
+                // Toggle the zone clicked, and keep picking.
+                let zone =
+                    self.interior_analysis(doc.revision).and_then(|a| Some(a.zones[a.zone_at(picked.pos)?].clone()));
+                match zone {
+                    Some(z) => {
+                        let on = !self.zone_included(&z);
+                        self.set_zone(&z, on);
+                    }
+                    None => cx.notify(Level::Info, "No interior zone there."),
+                }
+                cx.viewport.picking = true;
+            } else if let Some(bound) = self.picking.take() {
+                match bound {
+                    Bound::Below => (self.below_on, self.below) = (true, picked.pos.y),
+                    Bound::Above => (self.above_on, self.above) = (true, picked.pos.y),
+                }
             }
         }
         if !cx.viewport.picking {
             self.picking = None;
+            self.picking_zone = false;
         }
         if let Some(r) = self.job.as_mut().and_then(|(_, j)| j.poll()) {
             let (key, _) = self.job.take().expect("polled above");
             match r {
-                Ok(o) => self.result = Some((key, Arc::new(o))),
+                Ok(o) => {
+                    if let (Request::Interiors { config, .. }, Some(i)) = (&key.request, &o.interiors) {
+                        self.interior_cache = Some((key.revision, *config, i.analysis.clone()));
+                    }
+                    self.result = Some((key, Arc::new(o)));
+                }
                 Err(e) => cx.notify(Level::Error, e),
             }
         }
@@ -430,8 +616,10 @@ impl PruneTool {
         if !up_to_date && self.job.is_none() && !upscale_held {
             let structure = doc.structure().clone();
             let request = key.request.clone();
-            let job =
-                Job::spawn("Clean-up analysis", &cx.ctx, move |job| compute(&structure, &request, job.cancel_flag()));
+            let cache = self.interior_analysis(doc.revision).cloned();
+            let job = Job::spawn("Clean-up analysis", &cx.ctx, move |job| {
+                compute(&structure, &request, job.cancel_flag(), cache)
+            });
             self.job = Some((key, job));
         }
     }
@@ -442,7 +630,7 @@ impl PruneTool {
         let ours = doc
             .preview
             .as_ref()
-            .is_some_and(|p| p.label == RESULT_LABEL || p.label == REMOVED_LABEL || p.label == UPSCALE_LABEL);
+            .is_some_and(|p| [RESULT_LABEL, REMOVED_LABEL, UPSCALE_LABEL, UNSURE_LABEL].contains(&p.label.as_str()));
         // The preview was closed from the banner, or another one took over.
         if self.shown.as_ref().is_some_and(|(_, s)| *s != Show::Schematic) && !ours && !cx.busy {
             self.show = Show::Schematic;
@@ -458,7 +646,20 @@ impl PruneTool {
         if upscale != (self.tab == Tab::Upscale) {
             return;
         }
+        // The unsure view belongs to the interiors.
+        if self.show == Show::Unsure && outcome.interiors.is_none() {
+            return;
+        }
         match self.show.label() {
+            Some(label) if self.show == Show::Unsure => {
+                let i = outcome.interiors.as_ref().expect("checked above");
+                cx.push(Action::PreviewTinted {
+                    label: label.to_owned(),
+                    structure: i.unsure.clone(),
+                    tint_from: i.tint_from,
+                    color: UNSURE_TINT,
+                });
+            }
             Some(label) => {
                 let label = if upscale { UPSCALE_LABEL } else { label };
                 let s = if self.show == Show::Result { &outcome.kept } else { &outcome.removed };
@@ -474,6 +675,10 @@ impl PruneTool {
         if self.tab != Tab::Height && self.picking.take().is_some() {
             cx.viewport.picking = false;
         }
+        if self.tab != Tab::Interiors && self.picking_zone {
+            self.picking_zone = false;
+            cx.viewport.picking = false;
+        }
         self.poll(cx);
         let Some(doc) = cx.doc else { return };
         let current = self.result.clone().filter(|(k, _)| k.revision == doc.revision && k.request == self.request());
@@ -482,6 +687,9 @@ impl PruneTool {
         if upscale && self.show == Show::Removed {
             self.show = Show::Result;
         }
+        if self.tab != Tab::Interiors && self.show == Show::Unsure {
+            self.show = if upscale { Show::Result } else { Show::Removed };
+        }
 
         // Pinned at the bottom: preview and the action.
         theme::footer(ui, "prune", |ui| {
@@ -489,6 +697,17 @@ impl PruneTool {
                 ui.label(theme::icon(icons::EYE, 15.0).color(color::TEXT_DIM));
                 if upscale {
                     theme::segmented(ui, &mut self.show, &[(Show::Schematic, "Schematic"), (Show::Result, "×2")]);
+                } else if self.tab == Tab::Interiors {
+                    theme::segmented(
+                        ui,
+                        &mut self.show,
+                        &[
+                            (Show::Schematic, "Schematic"),
+                            (Show::Result, "After"),
+                            (Show::Removed, "Removed"),
+                            (Show::Unsure, "Unsure"),
+                        ],
+                    );
                 } else {
                     theme::segmented(
                         ui,
@@ -552,11 +771,17 @@ impl PruneTool {
                         let what = if names.len() <= 3 { names.join(", ") } else { format!("{} types", names.len()) };
                         format!("Deleted: {what} ({n} blocks)")
                     }
+                    Request::Interiors { .. } => {
+                        let zones = o.interiors.as_ref().map_or(0, |i| i.included.iter().filter(|&&on| on).count());
+                        format!("Interiors emptied: {n} blocks ({zones} zones)")
+                    }
                     Request::Upscale { .. } => unreachable!("upscale has its own button"),
                 };
-                cx.push(Action::Edit { label, kind: "prune", structure: o.kept.clone() });
+                let kind = if matches!(key.request, Request::Interiors { .. }) { "interiors" } else { "prune" };
+                cx.push(Action::Edit { label, kind, structure: o.kept.clone() });
                 self.show = Show::Schematic;
                 self.shown = None;
+                self.zone_choices.clear();
             }
         });
 
@@ -568,6 +793,7 @@ impl PruneTool {
                     (Tab::Smart, "Smart"),
                     (Tab::Height, "By height"),
                     (Tab::Types, "By type"),
+                    (Tab::Interiors, "Interiors"),
                     (Tab::Upscale, "Upscale ×2"),
                 ],
             );
@@ -576,6 +802,7 @@ impl PruneTool {
                 Tab::Smart => self.smart_ui(ui, cx),
                 Tab::Height => self.height_ui(ui, cx),
                 Tab::Types => self.types_ui(ui, cx),
+                Tab::Interiors => self.interiors_ui(ui, cx),
                 Tab::Upscale => self.upscale_ui(ui, cx),
             }
             ui.add_space(10.0);
@@ -822,6 +1049,182 @@ impl PruneTool {
         }
     }
 
+    fn interiors_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
+        let Some(doc) = cx.doc else { return };
+        ui.label(
+            RichText::new(
+                "Empties the buildings: furniture, inner walls, floors between storeys and stairs go, the shell \
+                 stays (outer walls, roof, lowest floor), so nothing changes from outside. Big halls that open wide \
+                 onto the outside (a throne room under arches) are kept.",
+            )
+            .color(color::TEXT_DIM)
+            .size(12.5),
+        );
+        ui.add_space(6.0);
+        let c = &mut self.interior;
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Open from");
+                ui.add(egui::Slider::new(&mut c.opening, 2..=8).suffix(" blocks"));
+            })
+            .response
+            .on_hover_text(
+                "A space reached through an opening at least this wide and this tall counts as outside and is \
+                 kept: halls under arches, covered markets. Doors, doorways and windows smaller than this close a \
+                 room.",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Shell kept");
+                ui.add(egui::Slider::new(&mut c.shell, 1..=3).suffix(" block(s)"));
+            })
+            .response
+            .on_hover_text("Layers kept against the outside, diagonals included.");
+            ui.add_space(4.0);
+            ui.checkbox(&mut c.inner_walls, "Remove inner walls").on_hover_text("Walls between two rooms.");
+            ui.checkbox(&mut c.floors, "Remove floors between storeys")
+                .on_hover_text("Floors and ceilings with the inside above and below. The lowest floor always stays.");
+            if c.inner_walls || c.floors {
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.add(egui::Slider::new(&mut c.inner_thickness, 1..=3).text("thick at most"));
+                });
+            }
+            ui.checkbox(&mut c.keep_containers, "Keep containers")
+                .on_hover_text("Chests, barrels, furnaces, shulker boxes… and what is in them.");
+            ui.horizontal(|ui| {
+                ui.label("Unsure from");
+                ui.add(egui::DragValue::new(&mut c.large_room).range(100..=1_000_000).speed(20.0));
+                ui.label(RichText::new("air blocks").color(color::TEXT_DIM));
+            })
+            .response
+            .on_hover_text(
+                "Bigger interiors are not removed unless you include them: a closed hall may be worth keeping. \
+                 Interiors whose openings are wide for their size are unsure too.",
+            );
+        });
+
+        ui.add_space(10.0);
+        theme::section_title(ui, icons::WARNING_CIRCLE, "Zones to check");
+        let Some(analysis) = self.interior_analysis(doc.revision).cloned() else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Looking for interiors…").color(color::TEXT_DIM));
+            });
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            let pick = ui
+                .add(egui::Button::new(
+                    RichText::new(format!("{}  Pick in 3D", icons::CURSOR_CLICK)).color(if self.picking_zone {
+                        color::ACCENT
+                    } else {
+                        color::TEXT
+                    }),
+                ))
+                .on_hover_text("Click zones in the 3D view to remove or keep them (Esc: stop).");
+            if pick.clicked() {
+                self.picking_zone = !self.picking_zone;
+                cx.viewport.picking = self.picking_zone;
+                if self.picking_zone && self.show == Show::Schematic {
+                    self.show = Show::Unsure;
+                }
+            }
+            ui.checkbox(&mut self.show_halls, "Halls kept").on_hover_text("Outline the big open halls kept, in blue.");
+        });
+        ui.label(
+            RichText::new("Boxes in 3D: orange kept, red removed (unsure zones), blue open halls kept.")
+                .color(color::TEXT_FAINT)
+                .size(12.0),
+        );
+        if self.picking_zone {
+            ui.label(RichText::new("Click a zone in the 3D view…").color(color::ACCENT).size(12.0));
+        }
+        let mut unsure: Vec<usize> = (0..analysis.zones.len()).filter(|&z| !analysis.zones[z].is_sure()).collect();
+        unsure.sort_by_key(|&z| std::cmp::Reverse(analysis.zones[z].blocks));
+        let kept_by_hand: Vec<usize> = (0..analysis.zones.len())
+            .filter(|&z| analysis.zones[z].is_sure() && !self.zone_included(&analysis.zones[z]))
+            .collect();
+        ui.add_space(4.0);
+        if unsure.is_empty() {
+            ui.label(
+                RichText::new("No unsure zone: every interior found is removed.").color(color::TEXT_DIM).size(12.5),
+            );
+        } else {
+            ui.horizontal(|ui| {
+                let n = unsure.iter().filter(|&&z| self.zone_included(&analysis.zones[z])).count();
+                ui.label(RichText::new(format!("{n} of {} removed", unsure.len())).color(color::TEXT_DIM).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.small_button("Keep all").clicked() {
+                        for &z in &unsure {
+                            self.set_zone(&analysis.zones[z], false);
+                        }
+                    }
+                    if ui.small_button("Remove all").clicked() {
+                        for &z in &unsure {
+                            self.set_zone(&analysis.zones[z], true);
+                        }
+                    }
+                });
+            });
+            for &z in unsure.iter().take(LISTED_ZONES) {
+                let zone = &analysis.zones[z];
+                let mut on = self.zone_included(zone);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on, "").on_hover_text("Remove this interior").changed() {
+                        self.set_zone(zone, on);
+                    }
+                    let s = zone.bounds.size();
+                    let why = match zone.doubt {
+                        Some(Doubt::Large) => "Large",
+                        Some(Doubt::Opening) => "Wide openings",
+                        None => "",
+                    };
+                    ui.label(RichText::new(why).size(13.0)).on_hover_text(match zone.doubt {
+                        Some(Doubt::Large) => "Big interior: maybe a closed hall worth keeping.",
+                        _ => "Its openings onto the outside are wide for its size: a recess, a covered passage?",
+                    });
+                    ui.label(RichText::new(format!("{}×{}×{}", s.x, s.y, s.z)).color(color::TEXT_DIM).size(12.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(egui::Button::new(theme::icon(icons::CROSSHAIR, 14.0)).frame(false))
+                            .on_hover_text("Look at it in the 3D view")
+                            .clicked()
+                        {
+                            cx.viewport.look_at(zone.bounds);
+                        }
+                        ui.label(
+                            RichText::new(format!("≈ {}", format_count(u64::from(zone.blocks))))
+                                .color(color::TEXT_DIM)
+                                .size(12.5),
+                        );
+                    });
+                });
+            }
+            if unsure.len() > LISTED_ZONES {
+                ui.label(
+                    RichText::new(format!("and {} smaller ones: pick them in 3D", unsure.len() - LISTED_ZONES))
+                        .color(color::TEXT_FAINT)
+                        .size(12.0),
+                );
+            }
+        }
+        if !kept_by_hand.is_empty() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} sure zone(s) kept by hand", kept_by_hand.len()))
+                        .color(color::TEXT_DIM)
+                        .size(12.5),
+                );
+                if ui.small_button("Remove them again").clicked() {
+                    for &z in &kept_by_hand {
+                        self.set_zone(&analysis.zones[z], true);
+                    }
+                }
+            });
+        }
+    }
+
     fn types_ui(&mut self, ui: &mut egui::Ui, cx: &mut PageContext) {
         let Some(doc) = cx.doc else { return };
         let s = doc.structure();
@@ -991,6 +1394,33 @@ fn result_card(ui: &mut egui::Ui, cx: &mut PageContext, outcome: Option<&Outcome
                     "Sealed cavities kept",
                     format!("{} of {}", format_count(a.pockets_kept as u64), format_count(a.pockets as u64)),
                 );
+            }
+        }
+        if let Some(i) = &o.interiors {
+            let zones = &i.analysis.zones;
+            let count = |f: &dyn Fn(usize) -> bool| (0..zones.len()).filter(|&z| f(z)).count() as u64;
+            theme::kv(
+                ui,
+                "Zones emptied",
+                format!("{} of {}", format_count(count(&|z| i.included[z])), format_count(zones.len() as u64)),
+            );
+            let unsure = count(&|z| !zones[z].is_sure());
+            if unsure > 0 {
+                theme::kv(
+                    ui,
+                    "Unsure zones included",
+                    format!(
+                        "{} of {}",
+                        format_count(count(&|z| !zones[z].is_sure() && i.included[z])),
+                        format_count(unsure)
+                    ),
+                );
+            }
+            if !i.analysis.halls.is_empty() {
+                theme::kv(ui, "Open halls kept", format_count(i.analysis.halls.len() as u64));
+            }
+            if i.entities_removed > 0 {
+                theme::kv(ui, "Entities removed (frames, stands…)", format_count(i.entities_removed as u64));
             }
         }
         if o.per_state.is_empty() {

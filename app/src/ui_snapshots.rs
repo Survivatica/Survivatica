@@ -162,6 +162,28 @@ fn ui_snapshots() {
     harness.run_steps(2);
     settle(&mut harness, |app| app.is_idle_for_test());
 
+    // Interiors: what goes by default, then the unsure zones (kept ones tinted).
+    harness.state_mut().prune_tool_for_test().interiors_tab_for_test(3000);
+    harness.state_mut().prune_tool_for_test().show_for_test(Some(true));
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03l2-prune-interiors");
+    harness.state_mut().prune_tool_for_test().show_unsure_for_test();
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03l3-prune-interiors-unsure");
+    harness.state_mut().prune_tool_for_test().include_unsure_for_test();
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test() && !app.prune_busy_for_test());
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+    save(&mut harness, "03l4-prune-interiors-included");
+    harness.state_mut().prune_tool_for_test().show_for_test(None);
+    harness.run_steps(2);
+    settle(&mut harness, |app| app.is_idle_for_test());
+
     // Upscale ×2: the preview, then applied (one undoable edit).
     let before = harness.state().structure_for_test();
     let expected = litestudio_upscale::smart_x2_structure(&before, &Default::default()).unwrap();

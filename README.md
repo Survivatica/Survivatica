@@ -30,7 +30,7 @@ The left rail follows the order you work in.
 | | Step | In short |
 |:-:|---|---|
 | 🧊 | **Inspect** | The build in 3D, its size, its blocks **by type**. Click a type to show only it, 🗑 to delete it in one click. |
-| 🧹 | **Clean up** | Remove what nobody will see (buried terrain, dark caves, the core of solid walls), everything below or above a height, or whole block types (all the water…). **Upscale ×2**: the build twice as big, walls still one block thick. |
+| 🧹 | **Clean up** | Remove what nobody will see (buried terrain, dark caves, the core of solid walls), everything below or above a height, or whole block types (all the water…). **Interiors**: empty the buildings down to their shell. **Upscale ×2**: the build twice as big, walls still one block thick. |
 | 🔁 | **Replace** | Fewer block types to farm: variants, material families, rare blocks, keeping shapes, orientations and block data. |
 | 🏁 | **Progress** | Follow the build straight from your world save (live), or from a Litematica capture: what's built, what's left, what's wrong. |
 | ✂️ | **Split** | Regions that fit in 64, 27 or 1 shulker(s), **walkable**, in build order, each with its list of materials. |
@@ -46,6 +46,7 @@ Four tabs, with the same preview (*schematic* / *after* / *removed*) and one but
 - **Smart**: removes the blocks nobody will ever see, whatever their type. Everything touching **visible** air (sky, paths, tunnels, rooms, lake beds) is kept, over the chosen thickness. Caves left in the dark and the terrain under an island cut out of its world go.
 - **By height**: everything below and/or above a Y, typed or picked by clicking a block in the 3D view (eyedropper).
 - **By type**: all the water, all the vegetation, all the terrain…, with quick groups.
+- **Interiors**: empties the buildings, keeping only their shell (outer walls, roof, lowest floor) so nothing changes from outside: furniture, stairs, inner walls and floors between storeys go, entities inside (item frames, armour stands) too. A space reached through an opening at least *n* blocks wide and tall (3 by default) counts as outside, so big halls under arches (a throne room) are kept. Large interiors and those with wide openings are *unsure*: they stay until you include them, from the list or by clicking them in the 3D view; the **Unsure** view shows what they would take (tinted while kept) and boxes outline them. Options: shell thickness, inner walls and floors (up to 3 thick), keep containers.
 - **Upscale ×2**: the build twice as big in every direction, with its shape kept but **walls, floors and roofs still one block thick** (a plain ×2 makes them 2 thick), and no hole: seams between slabs, diagonal walls and glass with a light behind it stay closed. Odd and even builds keep their symmetry (the doubled build is 2n−1 wide, so a one-block centre line stays one block). Slabs and stairs keep their role, fences, walls and panes reach what they touch, torches and flowers stay on their support, doors and beds keep both halves, containers keep their contents. Optionally hollows out the solid masses.
 
 On *Atlantide* (527,000 blocks), the smart clean-up removes **83,000 buried blocks in 0.6 s**, without touching the quay, the boats or the bridge. A 181×80×181 Nether castle (127,000 blocks) doubles in 4 s into 573,000 blocks, 44 % of a plain ×2.
@@ -175,6 +176,7 @@ crates/
   materials/              stack sizes and block catalog generated from minecraft-data
   prune/                  smart clean-up: virtual ground, visible air and light, skin, safeguards
   upscale/                smart ×2: octant thinning that keeps one-block walls and closes every seam
+  interiors/              interior removal: cube probe for the outside, rooms, shell, inner walls and floors
   substitute/             smart replacement: families, variants, shapes, rare blocks
   compare/                capture/base alignment (Hough voting over 8 orientations), what's left
   world/                  read-only world saves: region files, chunks (1.13 → 26.x), live areas, Litematica placements
@@ -256,6 +258,7 @@ With `LITESTUDIO_ASSETS=path/to/client.jar`, the rendering tools use the real te
 - **Specially rendered blocks** (chests, signs, beds, banners, heads…): approximate geometry, the game draws them with entity renderers.
 - **Textures**: no biome tints or animations (first frame).
 - **Clean up**: an underground room with no opening and no light is seen as filler (tick "Keep sealed cavities" or put a light in it). A redstone contraption buried in a solid wall can be removed. Below the chosen ground level, what touches the void (quays, hulls, pillars) counts as buried.
+- **Interiors**: a basement merges with the ground floor (the floor between them is an inner floor). A doorway as wide as the opening setting makes the building a hall (kept): raise it. Small rooms right behind a wide opening may be taken for a recess of the outside.
 - **Upscale ×2**: the player does not grow with the build, so a half-block step of slabs becomes a one-block step (a jump), and a one-block step becomes two. Exposed edges sit half a block in from an exact ×2. Entities (item frames, armour stands) are not copied.
 - **Split**: a few floating islands remain (small parts attached to something built later); they are flagged.
 
